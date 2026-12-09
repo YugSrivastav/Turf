@@ -133,9 +133,15 @@ async fn test_process_bound_locks_dissolution_on_process_exit() {
     let dir = tempdir().unwrap();
     let manager = LockManager::with_cwd(dir.path());
 
-    // Spawn a short-lived process (sleep 0.1)
+    // Spawn a short-lived process
+    #[cfg(unix)]
     let mut child = std::process::Command::new("sleep")
         .arg("0.05")
+        .spawn()
+        .expect("Failed to spawn child process");
+    #[cfg(windows)]
+    let mut child = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Start-Sleep -Milliseconds 150"])
         .spawn()
         .expect("Failed to spawn child process");
 

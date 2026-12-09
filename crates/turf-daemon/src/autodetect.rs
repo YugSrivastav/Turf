@@ -101,10 +101,22 @@ fn spawn_detached_daemon(socket_path: &Path) -> anyhow::Result<()> {
         }
     };
 
-    let log_path = socket_path
-        .parent()
-        .map(|p| p.join("daemon.log"))
-        .unwrap_or_else(|| PathBuf::from("daemon.log"));
+    let log_path = if socket_path.to_string_lossy().starts_with(r"\\.\pipe\") {
+        if let Ok(userprofile) = std::env::var("USERPROFILE") {
+            PathBuf::from(userprofile).join(".turf").join("daemon.log")
+        } else {
+            std::env::temp_dir().join("turf-daemon.log")
+        }
+    } else {
+        socket_path
+            .parent()
+            .map(|p| p.join("daemon.log"))
+            .unwrap_or_else(|| PathBuf::from("daemon.log"))
+    };
+
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
 
     let log_file = std::fs::OpenOptions::new()
         .create(true)
@@ -124,6 +136,15 @@ fn spawn_detached_daemon(socket_path: &Path) -> anyhow::Result<()> {
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 
     cmd.spawn().map_err(|e| {

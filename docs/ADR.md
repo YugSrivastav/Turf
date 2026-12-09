@@ -728,6 +728,22 @@ All maintainers, contributors, and automated agents MUST adhere to these invaria
      - Enabled `EnableMouseCapture` + `handle_mouse` in `TerminalCockpit`: drags clamp strictly within the clicked pane `Rect` and copy via OSC 52 + `clip.exe`; single clicks on OSC 8 cells or wrapped `http(s)://` URLs open in the host browser (`rundll32.exe url.dll,FileProtocolHandler` on WSL/Windows); wheel events scroll pane history.
 - **Worker Invariant:** Tab strip `+` button must remain pinned regardless of tab count via horizontal scroll offsets. Mouse selection coordinates must clamp strictly to the target pane's `Rect`. Interactive hosting must validate local directory existence before spawning daemon panes.
 
+---
+## [MD-057] 2026-12-09: Native Windows Named-Pipe Daemon IPC & Process Liveness
+- **Context:** `turf-daemon` previously gated `SocketListener`, `SocketStream`, `bind_listener`, and `connect_stream` behind `#[cfg(unix)]`, preventing `turf-daemon`, `turf-tui`, and `turf-net` from compiling or running natively on Windows without WSL. Additionally, `turf-core::lock_manager::is_pid_alive` returned `true` unconditionally on non-Unix platforms, and `autodetect.rs` tried to place `daemon.log` inside `\\.\pipe\`.
+- **The Fork:** Require WSL2 on Windows vs. Implement native Windows named-pipe IPC and Win32 PID liveness so `turf` and `turf-daemon` compile and run natively on Windows.
+- **Resolution:**
+  1. **Windows Named-Pipe IPC (`crates/turf-daemon/src/socket.rs`):**
+     - Added `#[cfg(windows)]` `SocketListener` (mutex-guarded `NamedPipeServer` accepting with `&self` to match `UnixListener::accept`), `SocketStream` (`Server(NamedPipeServer) | Client(NamedPipeClient)` implementing `AsyncRead` + `AsyncWrite`), `bind_listener`, and `connect_stream` with `ERROR_PIPE_BUSY` retry.
+     - Mapped non-`\\.\pipe\` filesystem paths (such as `TURF_SOCKET_PATH` or temp test paths) deterministically via FNV-1a to `\\.\pipe\turf-<hash>`.
+  2. **Detached Daemon Spawning (`crates/turf-daemon/src/autodetect.rs`):**
+     - Redirected `daemon.log` to `%USERPROFILE%\.turf\daemon.log` when the socket path is a `\\.\pipe\` path, and spawned `turf-daemon` with `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`.
+  3. **Win32 PID Liveness (`crates/turf-core/src/lock_manager.rs`):**
+     - Implemented `#[cfg(windows)] is_pid_alive(pid)` using `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetExitCodeProcess` (`STILL_ACTIVE` / `ERROR_ACCESS_DENIED`).
+  4. **Cross-Platform Test Commands (`crates/turf-core`, `crates/turf-daemon`, `crates/turf-pty`):**
+     - Added `#[cfg(windows)]` PowerShell/cmd equivalents for `sleep` / `echo` subprocess tests.
+- **Worker Invariant:** `SocketListener::accept(&self)` must remain `&self` across Unix and Windows. Windows named-pipe paths must never be passed to `std::fs::OpenOptions` for log file resolution.
+
 
 
 

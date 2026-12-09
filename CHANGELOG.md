@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native Windows named-pipe IPC (`\\.\pipe\turf`), detached background daemon spawning (`autodetect.rs`), Win32 PID liveness checks (`turf-core`), and cross-platform PTY/daemon test compatibility so `turf` and `turf-daemon` compile and run natively on Windows without WSL `[MD-057]`.
 - Full-height Herdr-style cockpit UI: removed permanent bottom input bar (replaced with on-demand `F2`/`Alt+P` centered command modal and sidebar `? help «` footer).
 - Unlimited horizontally scrollable top tab bar (`<`, `>`, pinned `+` `new tab` modal) and interactive tab context menu (`New tab`, `Rename`, `Close`) on active-tab left-click or tab right-click `[MD-056]`.
 - Crossterm mouse capture with pane-bounded drag selection + OSC 52 / `clip.exe` clipboard copy (no sidebar selection leak) and clickable OSC 8 + wrapped URL hyperlinks (`turf-vte`, `turf-tui`).

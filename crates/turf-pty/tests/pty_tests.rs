@@ -72,9 +72,14 @@ async fn test_shell_spawn_and_echo_command() {
 
 #[test]
 fn test_sync_read_stream_trait() {
+    #[cfg(unix)]
     let opts = PtyOptions::new(24, 80)
         .with_command("echo")
         .with_args(["HELLO_SYNC_STREAM"]);
+    #[cfg(windows)]
+    let opts = PtyOptions::new(24, 80)
+        .with_command("cmd")
+        .with_args(["/C", "echo", "HELLO_SYNC_STREAM"]);
 
     let mut session = PtySession::spawn(opts).expect("Failed to spawn echo command");
     let mut output = String::new();
@@ -121,9 +126,14 @@ async fn test_pty_to_vte_streaming_pipeline() {
 
 #[test]
 fn test_foreground_process_introspection_on_spawned_child() {
+    #[cfg(unix)]
     let opts = PtyOptions::new(24, 80)
         .with_command("sleep")
         .with_args(["5"]);
+    #[cfg(windows)]
+    let opts = PtyOptions::new(24, 80)
+        .with_command("powershell")
+        .with_args(["-NoProfile", "-Command", "Start-Sleep -Seconds 5"]);
 
     let session = PtySession::spawn(opts).expect("Failed to spawn sleep command in PTY");
 
