@@ -1,10 +1,12 @@
 use crate::crypto;
 use crate::error::NetError;
 use crate::protocol::{NetMessage, PeerCredentials, PeerInfo};
+use crate::sync;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -28,6 +30,7 @@ struct ConnectionContext {
     expected_room_code: String,
     intent_board: Option<Arc<IntentBoard>>,
     lock_manager: Option<Arc<LockManager>>,
+    workspace_dir: Option<PathBuf>,
     tasks: Arc<RwLock<Vec<TaskCard>>>,
     locks: Arc<RwLock<Vec<FileLock>>>,
     peers: Arc<RwLock<HashMap<String, ServerPeer>>>,
@@ -68,6 +71,7 @@ pub struct TunnelServer {
     local_addr: Arc<RwLock<Option<SocketAddr>>>,
     intent_board: Option<Arc<IntentBoard>>,
     lock_manager: Option<Arc<LockManager>>,
+    workspace_dir: Option<PathBuf>,
     tasks: Arc<RwLock<Vec<TaskCard>>>,
     locks: Arc<RwLock<Vec<FileLock>>>,
     peers: Arc<RwLock<HashMap<String, ServerPeer>>>,
@@ -90,6 +94,7 @@ impl TunnelServer {
             local_addr: Arc::new(RwLock::new(None)),
             intent_board: None,
             lock_manager: None,
+            workspace_dir: None,
             tasks: Arc::new(RwLock::new(Vec::new())),
             locks: Arc::new(RwLock::new(Vec::new())),
             peers: Arc::new(RwLock::new(HashMap::new())),
@@ -120,6 +125,12 @@ impl TunnelServer {
     /// Attach a `LockManager` instance for atomic multi-file locking.
     pub fn with_lock_manager(mut self, manager: Arc<LockManager>) -> Self {
         self.lock_manager = Some(manager);
+        self
+    }
+
+    /// Attach the host workspace directory for repository verification and file syncing.
+    pub fn with_workspace_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.workspace_dir = Some(dir.into());
         self
     }
 
@@ -166,6 +177,7 @@ impl TunnelServer {
         let room_code = self.room_code.clone();
         let intent_board = self.intent_board.clone();
         let lock_manager = self.lock_manager.clone();
+        let workspace_dir = self.workspace_dir.clone();
         let tasks = Arc::clone(&self.tasks);
         let locks = Arc::clone(&self.locks);
         let peers = Arc::clone(&self.peers);
@@ -183,6 +195,7 @@ impl TunnelServer {
                                     expected_room_code: room_code.clone(),
                                     intent_board: intent_board.clone(),
                                     lock_manager: lock_manager.clone(),
+                                    workspace_dir: workspace_dir.clone(),
                                     tasks: Arc::clone(&tasks),
                                     locks: Arc::clone(&locks),
                                     peers: Arc::clone(&peers),
@@ -221,6 +234,7 @@ impl TunnelServer {
             expected_room_code,
             intent_board,
             lock_manager,
+            workspace_dir,
             tasks,
             locks,
             peers,
@@ -343,6 +357,10 @@ impl TunnelServer {
                 .collect()
         };
 
+        let workspace_meta = workspace_dir
+            .as_ref()
+            .map(|dir| sync::build_workspace_snapshot(dir).0);
+
         // Send HandshakeAck to newly joined peer
         let ack = NetMessage::HandshakeAck {
             success: true,
@@ -352,6 +370,7 @@ impl TunnelServer {
             locks: current_locks,
             peers: connected_peer_infos.clone(),
             active_dev_ports: vec![],
+            workspace: workspace_meta,
         };
         ws_stream.send(ack.to_ws_message()?).await?;
 
@@ -647,6 +666,42 @@ impl TunnelServer {
                             )
                             .await;
                             let _ = event_tx.send(ServerEvent::Broadcast { sub_type, payload });
+                        }
+                        NetMessage::RepoManifestRequest => {
+                            let entries = workspace_dir
+                                .as_ref()
+                                .map(|dir| sync::build_workspace_snapshot(dir).1)
+                                .unwrap_or_default();
+                            let _ = peer_tx.send(NetMessage::RepoManifestResponse { entries });
+                        }
+                        NetMessage::RepoBundleRequest => {
+                            let resp = match workspace_dir.as_ref() {
+                                Some(dir) => match sync::create_git_bundle(dir) {
+                                    Some(bytes) => NetMessage::RepoBundleResponse {
+                                        success: true,
+                                        bundle_base64: Some(sync::encode_base64(&bytes)),
+                                        error: None,
+                                    },
+                                    None => NetMessage::RepoBundleResponse {
+                                        success: false,
+                                        bundle_base64: None,
+                                        error: Some("Host workspace has no git commits".into()),
+                                    },
+                                },
+                                None => NetMessage::RepoBundleResponse {
+                                    success: false,
+                                    bundle_base64: None,
+                                    error: Some("Host workspace directory not configured".into()),
+                                },
+                            };
+                            let _ = peer_tx.send(resp);
+                        }
+                        NetMessage::FileFetchRequest { paths } => {
+                            let files = workspace_dir
+                                .as_ref()
+                                .map(|dir| sync::read_workspace_files(dir, &paths))
+                                .unwrap_or_default();
+                            let _ = peer_tx.send(NetMessage::FileFetchResponse { files });
                         }
                         _ => {}
                     }

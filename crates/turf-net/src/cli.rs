@@ -2,6 +2,7 @@ use crate::client::TunnelClient;
 use crate::crypto;
 use crate::error::NetError;
 use crate::server::TunnelServer;
+use crate::sync::{self, FolderStatus, WorkspaceMetadata};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::env;
@@ -409,7 +410,8 @@ pub async fn run_host(target_dir: &Path, port: u16) -> Result<(), NetError> {
         .with_host("0.0.0.0")
         .with_port(bind_port)
         .with_intent_board(Arc::clone(&intent_board))
-        .with_lock_manager(Arc::clone(&lock_manager));
+        .with_lock_manager(Arc::clone(&lock_manager))
+        .with_workspace_dir(target_dir.to_path_buf());
 
     let local_addr = match server.start().await {
         Ok(addr) => addr,
@@ -419,7 +421,8 @@ pub async fn run_host(target_dir: &Path, port: u16) -> Result<(), NetError> {
                 .with_host("0.0.0.0")
                 .with_port(0)
                 .with_intent_board(Arc::clone(&intent_board))
-                .with_lock_manager(Arc::clone(&lock_manager));
+                .with_lock_manager(Arc::clone(&lock_manager))
+                .with_workspace_dir(target_dir.to_path_buf());
             let addr = fallback.start().await?;
             server = fallback;
             addr
@@ -565,6 +568,64 @@ pub async fn run_host(target_dir: &Path, port: u16) -> Result<(), NetError> {
     Ok(())
 }
 
+/// Sync `dest_dir` to match the host using the Hybrid approach:
+/// 1. Try `git clone` from remote if available (fast when online + public/authorized).
+/// 2. Fall back to host-streamed `git bundle` if private/offline.
+/// 3. Apply remaining uncommitted/missing files via manifest diff + batched file fetch.
+pub async fn sync_workspace_from_host(
+    client: &TunnelClient,
+    host_meta: &WorkspaceMetadata,
+    dest_dir: &Path,
+) -> Result<(), NetError> {
+    std::fs::create_dir_all(dest_dir)?;
+
+    if host_meta.git_head.is_some() {
+        let mut cloned = false;
+        if let Some(remote) = host_meta.git_remote.as_deref() {
+            println!("  \x1b[38;2;137;220;235m↻ Cloning from remote {}...\x1b[0m", remote);
+            cloned = sync::clone_from_remote(
+                remote,
+                host_meta.git_branch.as_deref(),
+                host_meta.git_head.as_deref(),
+                dest_dir,
+            );
+            if !cloned {
+                println!("  \x1b[38;2;249;226;175m↳ Remote unavailable or private; fetching bundle directly from host...\x1b[0m");
+            }
+        }
+        if !cloned {
+            if let Some(bundle_bytes) = client.request_repo_bundle().await? {
+                sync::apply_git_bundle(
+                    &bundle_bytes,
+                    host_meta.git_branch.as_deref(),
+                    host_meta.git_head.as_deref(),
+                    dest_dir,
+                )?;
+            }
+        }
+    }
+
+    let host_entries = client.request_repo_manifest().await?;
+    let (_, local_entries) = sync::build_workspace_snapshot(dest_dir);
+    let (to_fetch, to_delete) = sync::diff_manifests(&host_entries, &local_entries);
+
+    if !to_delete.is_empty() {
+        sync::delete_stale_files(dest_dir, &to_delete)?;
+    }
+
+    let total_fetch = to_fetch.len();
+    for chunk in to_fetch.chunks(25) {
+        let files = client.fetch_files(chunk.to_vec()).await?;
+        sync::write_synced_files(dest_dir, &files)?;
+    }
+
+    println!(
+        "  \x1b[38;2;166;227;161m✔ Synced '{}' ({} updated file(s))\x1b[0m",
+        host_meta.repo_name, total_fetch
+    );
+    Ok(())
+}
+
 /// Join an active TurfCode session using a room code.
 pub async fn run_join(room_code: &str, ws_url: &str) -> Result<(), NetError> {
     let raw_code = if room_code.trim().is_empty() {
@@ -599,6 +660,80 @@ pub async fn run_join(room_code: &str, ws_url: &str) -> Result<(), NetError> {
     })?;
 
     let is_terminal = io::stdout().is_terminal() && !env::args().any(|arg| arg == "--no-cockpit");
+    let initial_dir = strip_windows_verbatim_prefix(
+        env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    );
+    let mut active_dir = initial_dir.clone();
+
+    let host_workspace = client.host_workspace().await;
+    if let Some(ref host_meta) = host_workspace {
+        match sync::classify_join_folder(&initial_dir, host_meta) {
+            FolderStatus::ExactMatch => {
+                println!(
+                    "  \x1b[38;2;166;227;161m✔ Workspace verified: matches host '{}' ({} files)\x1b[0m",
+                    host_meta.repo_name, host_meta.file_count
+                );
+            }
+            FolderStatus::Empty => {
+                println!(
+                    "  \x1b[38;2;137;180;250m📦 Empty folder — syncing '{}' from host...\x1b[0m",
+                    host_meta.repo_name
+                );
+                sync_workspace_from_host(&client, host_meta, &initial_dir).await?;
+            }
+            FolderStatus::Conflict { local_file_count } => {
+                println!(
+                    "\n  \x1b[38;2;243;139;168m✖ Folder mismatch:\x1b[0m '{}' has {} file(s) that differ from host's '{}'.",
+                    initial_dir.display(),
+                    local_file_count,
+                    host_meta.repo_name
+                );
+                if io::stdin().is_terminal() && !env::args().any(|a| a == "--no-cockpit") {
+                    let candidate = initial_dir.join(&host_meta.repo_name);
+                    let new_folder = if candidate.exists() {
+                        initial_dir.join(format!("{}-{}", host_meta.repo_name, clean_code))
+                    } else {
+                        candidate
+                    };
+                    println!(
+                        "  \x1b[38;2;249;226;175m[1]\x1b[0m Overwrite current folder with host files"
+                    );
+                    println!(
+                        "  \x1b[38;2;166;227;161m[2]\x1b[0m Create a NEW folder ({})",
+                        new_folder.display()
+                    );
+                    println!("  \x1b[38;2;108;112;134m[3] Cancel\x1b[0m\n");
+                    print!("  \x1b[38;2;137;180;250mChoose option [1-3]: \x1b[0m");
+                    io::stdout().flush().ok();
+
+                    let mut ans = String::new();
+                    io::stdin().lock().read_line(&mut ans).ok();
+                    match ans.trim() {
+                        "1" => {
+                            sync::clear_directory_for_overwrite(&initial_dir)?;
+                            sync_workspace_from_host(&client, host_meta, &initial_dir).await?;
+                        }
+                        "2" => {
+                            sync_workspace_from_host(&client, host_meta, &new_folder).await?;
+                            active_dir = new_folder;
+                        }
+                        _ => {
+                            println!("  Cancelled.");
+                            client.disconnect().await;
+                            return Ok(());
+                        }
+                    }
+                } else {
+                    client.disconnect().await;
+                    return Err(NetError::OperationFailed(format!(
+                        "Folder '{}' does not match host workspace '{}'. Open an empty folder or matching repo.",
+                        initial_dir.display(),
+                        host_meta.repo_name
+                    )));
+                }
+            }
+        }
+    }
 
     if is_terminal {
         let stdout = io::stdout();
@@ -606,16 +741,27 @@ pub async fn run_join(room_code: &str, ws_url: &str) -> Result<(), NetError> {
         let mut terminal = Terminal::new(backend)?;
         let size = terminal.size()?;
 
-        let mut cockpit = run_interactive_choice(
+        let mut cockpit = run_interactive_choice_with_cwd(
             &clean_code,
             "PEER",
             &username,
             size.height,
             size.width,
+            Some(&active_dir),
         )
         .await;
 
-        cockpit.sidebar_state.current_space = format!("turf-{clean_code}");
+        cockpit.sidebar_state.current_space = host_workspace
+            .as_ref()
+            .map(|w| w.repo_name.clone())
+            .unwrap_or_else(|| format!("turf-{clean_code}"));
+        if let Some(branch) = host_workspace
+            .as_ref()
+            .and_then(|w| w.git_branch.clone())
+            .or_else(|| detect_git_branch(&active_dir))
+        {
+            cockpit.sidebar_state.current_branch = branch;
+        }
         cockpit.sidebar_state.mode_label = "peer · connected".to_string();
         cockpit.sidebar_state.tasks = client.tasks().await;
         cockpit.sidebar_state.locks = client.locks().await;

@@ -222,3 +222,78 @@ async fn test_tunnel_server_with_turf_core_components() {
     client.disconnect().await;
     server.stop().await;
 }
+
+#[tokio::test]
+async fn test_hybrid_workspace_sync_bundle_and_uncommitted_files() {
+    let host_dir = tempdir().unwrap();
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(host_dir.path())
+        .args(["init", "--quiet"])
+        .status()
+        .unwrap();
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(host_dir.path())
+        .args(["config", "user.email", "test@turf.local"])
+        .status()
+        .unwrap();
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(host_dir.path())
+        .args(["config", "user.name", "HostUser"])
+        .status()
+        .unwrap();
+    std::fs::write(host_dir.path().join("README.md"), "# Turf Repo\n").unwrap();
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(host_dir.path())
+        .args(["add", "."])
+        .status()
+        .unwrap();
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(host_dir.path())
+        .args(["commit", "-m", "initial", "--quiet"])
+        .status()
+        .unwrap();
+    // Add an uncommitted local file on host
+    std::fs::create_dir_all(host_dir.path().join("src")).unwrap();
+    std::fs::write(host_dir.path().join("src").join("app.rs"), "fn main() { println!(\"hi\"); }\n").unwrap();
+
+    let mut server = TunnelServer::new(Some("TURF-SYNC".into()))
+        .with_host("127.0.0.1")
+        .with_port(0)
+        .with_workspace_dir(host_dir.path());
+    let addr = server.start().await.expect("Server start failed");
+    let ws_url = format!("ws://{addr}");
+
+    let mut client = TunnelClient::new("TURF-SYNC", "Joiner");
+    client.connect(&ws_url).await.expect("Client connect failed");
+
+    let host_meta = client
+        .host_workspace()
+        .await
+        .expect("Host workspace metadata should be sent in HandshakeAck");
+    assert_eq!(host_meta.file_count, 2);
+
+    let join_dir = tempdir().unwrap();
+    assert_eq!(
+        turf_net::sync::classify_join_folder(join_dir.path(), &host_meta),
+        turf_net::sync::FolderStatus::Empty
+    );
+
+    turf_net::cli::sync_workspace_from_host(&client, &host_meta, join_dir.path())
+        .await
+        .expect("Hybrid workspace sync failed");
+
+    assert_eq!(
+        turf_net::sync::classify_join_folder(join_dir.path(), &host_meta),
+        turf_net::sync::FolderStatus::ExactMatch
+    );
+    assert!(join_dir.path().join("README.md").exists());
+    assert!(join_dir.path().join("src").join("app.rs").exists());
+
+    client.disconnect().await;
+    server.stop().await;
+}

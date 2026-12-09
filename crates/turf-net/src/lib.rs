@@ -4,6 +4,7 @@ pub mod crypto;
 pub mod error;
 pub mod protocol;
 pub mod server;
+pub mod sync;
 
 pub use client::{ClientEvent, TunnelClient};
 pub use crypto::{
