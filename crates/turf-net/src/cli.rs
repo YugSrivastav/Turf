@@ -15,7 +15,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Build the ASCII splash banner string for Turf.
 pub fn format_splash() -> String {
-    "\x1b[1;32m
+    "\x1b[1;38;2;137;180;250m
   ╔═════════════════════════════════════════╗
   ║   ████████╗██╗   ██╗██████╗ ███████╗    ║
   ║   ╚══██╔══╝██║   ██║██╔══██╗██╔════╝    ║
@@ -36,26 +36,21 @@ pub fn print_splash() {
 /// Print CLI help information.
 pub fn print_help() {
     println!(
-        "\x1b[1;32mTURF\x1b[0m — \x1b[37mMultiplayer AI coding workspace & terminal multiplexer\x1b[0m
+        "\x1b[1;38;2;137;180;250mTURF\x1b[0m — \x1b[38;2;205;214;244mMultiplayer AI coding workspace & terminal multiplexer\x1b[0m
 
-\x1b[2mUSAGE:\x1b[0m
-  \x1b[32mturf\x1b[0m                              Open interactive launcher menu (Create, Join, or Attach)
-  \x1b[32mturf host [dir] [--open-folder]\x1b[0m   Host a shared Turf session in the given directory (default: .)
-  \x1b[32mturf join <id> [url]\x1b[0m              Join an active Turf session using room code
-  \x1b[32mturf list\x1b[0m                         List active daemon sessions
-  \x1b[32mturf attach [name]\x1b[0m                Attach interactive TUI client to a named session (default: default)
-  \x1b[32mturf session list\x1b[0m                 List active sessions and pane counts
-  \x1b[32mturf session new <name>\x1b[0m           Spawn a detached named session
-  \x1b[32mturf session attach <name>\x1b[0m        Attach interactive TUI client to a named session
-  \x1b[32mturf session kill <name>\x1b[0m          Terminate a named session and reap its child PTYs
-  \x1b[32mturf pane read <id> [--lines N]\x1b[0m   Read captured screen buffer text from a pane
-  \x1b[32mturf pane send-keys <id> <text>\x1b[0m   Inject keystrokes or text directly into pane PTY
-  \x1b[32mturf pane split <id> [-d h|v]\x1b[0m     Programmatically split a pane
-  \x1b[32mturf daemon start|stop|status\x1b[0m     Manage the persistent background daemon
-  \x1b[32mturf --help, -h\x1b[0m                   Show this help information
-  \x1b[32mturf --version, -v\x1b[0m                Show version
+\x1b[38;2;108;112;134mUSAGE:\x1b[0m
+  \x1b[38;2;137;220;235mturf\x1b[0m                                    Open interactive launcher menu (Create, Join, or Attach)
+  \x1b[38;2;137;220;235mturf host [dir] [--port N] [--open]\x1b[0m     Host a shared Turf session in the given directory (default: .)
+  \x1b[38;2;137;220;235mturf join <id> [host-or-url]\x1b[0m            Join an active Turf session (e.g. turf join TURF-AB3K 192.168.1.5)
+  \x1b[38;2;137;220;235mturf list\x1b[0m                               List active daemon sessions
+  \x1b[38;2;137;220;235mturf attach [name]\x1b[0m                      Attach interactive TUI client to a named session (default: default)
+  \x1b[38;2;137;220;235mturf session list|new|attach|kill\x1b[0m       Manage named background sessions
+  \x1b[38;2;137;220;235mturf pane read|send-keys|split\x1b[0m          Programmatically inspect or control panes
+  \x1b[38;2;137;220;235mturf daemon start|stop|status\x1b[0m           Manage the persistent background daemon
+  \x1b[38;2;137;220;235mturf --help, -h\x1b[0m                         Show this help information
+  \x1b[38;2;137;220;235mturf --version, -v\x1b[0m                      Show version
 
-\x1b[2mCOCKPIT SHORTCUTS:\x1b[0m
+\x1b[38;2;108;112;134mCOCKPIT SHORTCUTS:\x1b[0m
   Alt+T / Alt+W      New tab / Close tab
   Alt+1..9           Switch tab
   Alt+V / Alt+H      Vertical / Horizontal split (or Alt+S)
@@ -228,7 +223,46 @@ pub fn validate_host_directory(input: &str) -> Result<PathBuf, String> {
         ));
     }
 
-    Ok(resolved.canonicalize().unwrap_or(resolved))
+    let canonical = resolved.canonicalize().unwrap_or(resolved);
+    Ok(strip_windows_verbatim_prefix(canonical))
+}
+
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+/// Normalize a host IP, `host:port`, or `ws://...` endpoint for `turf join`.
+pub fn normalize_ws_url(input: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return "ws://127.0.0.1:7873".to_string();
+    }
+    let with_scheme = if trimmed.starts_with("ws://") || trimmed.starts_with("wss://") {
+        trimmed.to_string()
+    } else {
+        format!("ws://{trimmed}")
+    };
+    let after_scheme = with_scheme
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&with_scheme);
+    let host_port = after_scheme.split('/').next().unwrap_or(after_scheme);
+    if !host_port.contains(':') {
+        if let Some((scheme, rest)) = with_scheme.split_once("://") {
+            if let Some((host, path)) = rest.split_once('/') {
+                return format!("{scheme}://{host}:7873/{path}");
+            }
+            return format!("{scheme}://{rest}:7873");
+        }
+    }
+    with_scheme
 }
 
 /// Detect the current git branch for a workspace directory (including unborn branches).
@@ -372,7 +406,7 @@ pub async fn run_host(target_dir: &Path, port: u16) -> Result<(), NetError> {
 
     let bind_port = if port == 0 { 7873 } else { port };
     let mut server = TunnelServer::new(Some(room_code.clone()))
-        .with_host("127.0.0.1")
+        .with_host("0.0.0.0")
         .with_port(bind_port)
         .with_intent_board(Arc::clone(&intent_board))
         .with_lock_manager(Arc::clone(&lock_manager));
@@ -382,7 +416,7 @@ pub async fn run_host(target_dir: &Path, port: u16) -> Result<(), NetError> {
         Err(_) if port == 0 => {
             // Fallback to dynamic port if default port 7873 is in use
             let mut fallback = TunnelServer::new(Some(room_code.clone()))
-                .with_host("127.0.0.1")
+                .with_host("0.0.0.0")
                 .with_port(0)
                 .with_intent_board(Arc::clone(&intent_board))
                 .with_lock_manager(Arc::clone(&lock_manager));
@@ -421,6 +455,7 @@ pub async fn run_host(target_dir: &Path, port: u16) -> Result<(), NetError> {
             .unwrap_or("turf")
             .to_string();
         cockpit.sidebar_state.current_space = space_name;
+        cockpit.sidebar_state.mode_label = format!("host · :{}", local_addr.port());
         if let Some(branch) = detect_git_branch(target_dir) {
             cockpit.sidebar_state.current_branch = branch;
         }
@@ -543,6 +578,12 @@ pub async fn run_join(room_code: &str, ws_url: &str) -> Result<(), NetError> {
     };
 
     let clean_code = crypto::normalize_room_code(&raw_code);
+    if clean_code.is_empty() || clean_code == "TURF-" {
+        return Err(NetError::OperationFailed(
+            "Room code cannot be empty (expected format: TURF-XXXX).".to_string(),
+        ));
+    }
+    let normalized_url = normalize_ws_url(ws_url);
     let username = env::var("USER")
         .or_else(|_| env::var("USERNAME"))
         .unwrap_or_else(|_| "Peer".into());
@@ -550,7 +591,12 @@ pub async fn run_join(room_code: &str, ws_url: &str) -> Result<(), NetError> {
     let mut client = TunnelClient::new(&clean_code, &username).with_role("Peer");
     let mut event_rx = client.subscribe();
 
-    let peer_id = client.connect(ws_url).await?;
+    let peer_id = client.connect(&normalized_url).await.map_err(|e| {
+        NetError::OperationFailed(format!(
+            "Failed to join '{}' at {}: {}",
+            clean_code, normalized_url, e
+        ))
+    })?;
 
     let is_terminal = io::stdout().is_terminal() && !env::args().any(|arg| arg == "--no-cockpit");
 
@@ -570,6 +616,7 @@ pub async fn run_join(room_code: &str, ws_url: &str) -> Result<(), NetError> {
         .await;
 
         cockpit.sidebar_state.current_space = format!("turf-{clean_code}");
+        cockpit.sidebar_state.mode_label = "peer · connected".to_string();
         cockpit.sidebar_state.tasks = client.tasks().await;
         cockpit.sidebar_state.locks = client.locks().await;
 
@@ -783,13 +830,17 @@ pub async fn run_interactive_prompt() -> Result<(), NetError> {
     print_splash();
 
     println!(
-        "  \x1b[32m[1]\x1b[0m Create a Turf   \x1b[2m(Host a local folder / live session)\x1b[0m"
+        "  \x1b[38;2;137;180;250m[1]\x1b[0m \x1b[1mCreate a Turf\x1b[0m   \x1b[38;2;108;112;134m(Host a local folder / live session)\x1b[0m"
     );
-    println!("  \x1b[32m[2]\x1b[0m Join a Turf     \x1b[2m(Connect to an active room code)\x1b[0m");
-    println!("  \x1b[32m[3]\x1b[0m Attach Session  \x1b[2m(Re-attach to background daemon session)\x1b[0m");
-    println!("  \x1b[2m[4] Exit\x1b[0m\n");
+    println!(
+        "  \x1b[38;2;166;227;161m[2]\x1b[0m \x1b[1mJoin a Turf\x1b[0m     \x1b[38;2;108;112;134m(Connect to an active room code)\x1b[0m"
+    );
+    println!(
+        "  \x1b[38;2;137;220;235m[3]\x1b[0m \x1b[1mAttach Session\x1b[0m  \x1b[38;2;108;112;134m(Re-attach to background daemon session)\x1b[0m"
+    );
+    println!("  \x1b[38;2;108;112;134m[4] Exit\x1b[0m\n");
 
-    print!("  \x1b[32mSelect option [1-4]: \x1b[0m");
+    print!("  \x1b[38;2;137;180;250mSelect option [1-4]: \x1b[0m");
     io::stdout().flush().ok();
 
     let mut line = String::new();
@@ -828,13 +879,32 @@ pub async fn run_interactive_prompt() -> Result<(), NetError> {
         "2" => {
             print!("\x1b[2J\x1b[1;1H");
             print_splash();
-            print!("  \x1b[32mSession ID (e.g. TURF-XXXX): \x1b[0m");
-            io::stdout().flush().ok();
-            let mut code_line = String::new();
-            stdin.lock().read_line(&mut code_line).ok();
-            let room_code = code_line.trim();
+            let room_code = loop {
+                print!("  \x1b[38;2;166;227;161mSession ID (e.g. TURF-XXXX): \x1b[0m");
+                io::stdout().flush().ok();
+                let mut code_line = String::new();
+                if stdin.lock().read_line(&mut code_line).unwrap_or(0) == 0 {
+                    println!("\n  Exiting.");
+                    return Ok(());
+                }
+                let trimmed = code_line.trim().to_string();
+                if !trimmed.is_empty() {
+                    break trimmed;
+                }
+                println!("  \x1b[38;2;243;139;168mPlease enter a valid room code.\x1b[0m\n");
+            };
 
-            run_join(room_code, "ws://127.0.0.1:7873").await?;
+            print!(
+                "  \x1b[38;2;137;220;235mHost address [Enter for ws://127.0.0.1:7873]: \x1b[0m"
+            );
+            io::stdout().flush().ok();
+            let mut url_line = String::new();
+            stdin.lock().read_line(&mut url_line).ok();
+
+            if let Err(err) = run_join(&room_code, &url_line).await {
+                eprintln!("\n  \x1b[38;2;243;139;168m✖ {err}\x1b[0m\n");
+                return Err(err);
+            }
         }
         "3" => {
             print!("\x1b[2J\x1b[1;1H");
@@ -1289,7 +1359,21 @@ pub async fn main_cli() -> Result<(), Box<dyn std::error::Error>> {
             handle_daemon_cli(&args[2..]).await?;
         }
         "host" => {
-            let raw_target = if args.len() > 2 { &args[2] } else { "." };
+            let mut raw_target = ".";
+            let mut port: u16 = 0;
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--port" && i + 1 < args.len() {
+                    port = args[i + 1].parse().unwrap_or(0);
+                    i += 2;
+                } else if let Some(p) = args[i].strip_prefix("--port=") {
+                    port = p.parse().unwrap_or(0);
+                    i += 1;
+                } else {
+                    raw_target = &args[i];
+                    i += 1;
+                }
+            }
             let target = match validate_host_directory(raw_target) {
                 Ok(dir) => dir,
                 Err(msg) => {
@@ -1300,7 +1384,7 @@ pub async fn main_cli() -> Result<(), Box<dyn std::error::Error>> {
             if open_folder {
                 open_file_manager(&target);
             }
-            run_host(&target, 0).await?;
+            run_host(&target, port).await?;
         }
         "join" => {
             if args.len() < 3 {
@@ -1427,5 +1511,24 @@ mod tests {
 
         let single = vec!["Enter".to_string()];
         assert_eq!(encode_send_keys_args(&single), "Enter");
+    }
+
+    #[test]
+    fn test_normalize_ws_url_variants() {
+        assert_eq!(normalize_ws_url(""), "ws://127.0.0.1:7873");
+        assert_eq!(normalize_ws_url("   "), "ws://127.0.0.1:7873");
+        assert_eq!(normalize_ws_url("192.168.1.5"), "ws://192.168.1.5:7873");
+        assert_eq!(
+            normalize_ws_url("192.168.1.5:9000"),
+            "ws://192.168.1.5:9000"
+        );
+        assert_eq!(
+            normalize_ws_url("ws://10.0.0.2"),
+            "ws://10.0.0.2:7873"
+        );
+        assert_eq!(
+            normalize_ws_url("wss://relay.example.com:443"),
+            "wss://relay.example.com:443"
+        );
     }
 }
