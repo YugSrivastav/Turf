@@ -1,5 +1,6 @@
 use crate::crypto::EncryptedPayload;
 use crate::error::NetError;
+use crate::sync::{ManifestEntry, SyncedFile, WorkspaceMetadata};
 use serde::{Deserialize, Serialize};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use turf_protocol::{FileLock, TaskCard, TaskStatus};
@@ -49,6 +50,8 @@ pub enum NetMessage {
         peers: Vec<PeerInfo>,
         #[serde(default)]
         active_dev_ports: Vec<u16>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        workspace: Option<WorkspaceMetadata>,
     },
 
     /// Host rejection of handshake (e.g. room code mismatch, decryption failure).
@@ -150,6 +153,30 @@ pub enum NetMessage {
 
     /// Generic error notification.
     Error { message: String },
+
+    /// Peer requests the host's workspace file manifest.
+    RepoManifestRequest,
+
+    /// Host returns the workspace file manifest.
+    RepoManifestResponse { entries: Vec<ManifestEntry> },
+
+    /// Peer requests a compressed Git bundle of the host's repository.
+    RepoBundleRequest,
+
+    /// Host returns a Base64-encoded Git bundle (or failure if repo has no commits).
+    RepoBundleResponse {
+        success: bool,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        bundle_base64: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        error: Option<String>,
+    },
+
+    /// Peer requests specific files by relative path.
+    FileFetchRequest { paths: Vec<String> },
+
+    /// Host returns the requested file payloads.
+    FileFetchResponse { files: Vec<SyncedFile> },
 }
 
 impl NetMessage {

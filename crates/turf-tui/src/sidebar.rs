@@ -22,6 +22,7 @@ use crate::theme::{
 pub struct SidebarState {
     pub current_space: String,
     pub current_branch: String,
+    pub mode_label: String,
     pub tasks: Vec<TaskCard>,
     pub selected_task_index: usize,
     pub locks: Vec<FileLock>,
@@ -41,6 +42,7 @@ impl Default for SidebarState {
         Self {
             current_space: "turf".to_string(),
             current_branch: "main".to_string(),
+            mode_label: "host-pairing".to_string(),
             tasks: Vec::new(),
             selected_task_index: 0,
             locks: Vec::new(),
@@ -195,12 +197,15 @@ pub fn render_sidebar(
             );
         }
         if s.height > 2 {
-            write_line(
+            let mode_text = format!("mode: {}", state.mode_label);
+            write_spans(
                 s.x + 1,
                 s.y + 2,
                 s.width.saturating_sub(2),
-                "mode: host-pairing",
-                Style::default().fg(COLOR_TEXT_DIM).bg(COLOR_BG),
+                &[
+                    ("● ", Style::default().fg(COLOR_STATUS_DONE).bg(COLOR_BG)),
+                    (&mode_text, Style::default().fg(COLOR_TEXT_DIM).bg(COLOR_BG)),
+                ],
                 buf,
             );
         }

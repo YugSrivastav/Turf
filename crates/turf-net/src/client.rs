@@ -1,6 +1,7 @@
 use crate::crypto;
 use crate::error::NetError;
 use crate::protocol::{NetMessage, PeerCredentials, PeerInfo};
+use crate::sync::{self, ManifestEntry, SyncedFile, WorkspaceMetadata};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use std::sync::Arc;
@@ -51,6 +52,13 @@ pub enum ClientEvent {
         sub_type: String,
         payload: serde_json::Value,
     },
+    RepoManifestResponse(Vec<ManifestEntry>),
+    RepoBundleResponse {
+        success: bool,
+        bundle_base64: Option<String>,
+        error: Option<String>,
+    },
+    FileFetchResponse(Vec<SyncedFile>),
     Disconnected,
 }
 
@@ -65,6 +73,7 @@ pub struct TunnelClient {
     replicated_tasks: Arc<RwLock<Vec<TaskCard>>>,
     replicated_locks: Arc<RwLock<Vec<FileLock>>>,
     connected_peers: Arc<RwLock<Vec<PeerInfo>>>,
+    host_workspace: Arc<RwLock<Option<WorkspaceMetadata>>>,
     outgoing_tx: Arc<RwLock<Option<mpsc::UnboundedSender<NetMessage>>>>,
     event_tx: broadcast::Sender<ClientEvent>,
     shutdown_tx: Arc<RwLock<Option<watch::Sender<bool>>>>,
@@ -85,6 +94,7 @@ impl TunnelClient {
             replicated_tasks: Arc::new(RwLock::new(Vec::new())),
             replicated_locks: Arc::new(RwLock::new(Vec::new())),
             connected_peers: Arc::new(RwLock::new(Vec::new())),
+            host_workspace: Arc::new(RwLock::new(None)),
             outgoing_tx: Arc::new(RwLock::new(None)),
             event_tx,
             shutdown_tx: Arc::new(RwLock::new(None)),
@@ -155,6 +165,11 @@ impl TunnelClient {
         self.connected_peers.read().await.clone()
     }
 
+    /// Get host workspace metadata received during handshake.
+    pub async fn host_workspace(&self) -> Option<WorkspaceMetadata> {
+        self.host_workspace.read().await.clone()
+    }
+
     /// Connect to the WebSocket endpoint, execute encrypted handshake, and start background state sync.
     pub async fn connect(&mut self, ws_url: &str) -> Result<String, NetError> {
         let (ws_stream, _) = tokio_tungstenite::connect_async(ws_url).await?;
@@ -200,6 +215,7 @@ impl TunnelClient {
                 tasks,
                 locks,
                 peers,
+                workspace,
                 ..
             } => {
                 if !success {
@@ -209,6 +225,7 @@ impl TunnelClient {
                 *self.replicated_tasks.write().await = tasks;
                 *self.replicated_locks.write().await = locks;
                 *self.connected_peers.write().await = peers;
+                *self.host_workspace.write().await = workspace;
                 *self.is_connected.write().await = true;
                 peer_id
             }
@@ -329,6 +346,23 @@ impl TunnelClient {
                                             NetMessage::Broadcast { sub_type, payload } => {
                                                 let _ = event_tx.send(ClientEvent::Broadcast { sub_type, payload });
                                             }
+                                            NetMessage::RepoManifestResponse { entries } => {
+                                                let _ = event_tx.send(ClientEvent::RepoManifestResponse(entries));
+                                            }
+                                            NetMessage::RepoBundleResponse {
+                                                success,
+                                                bundle_base64,
+                                                error,
+                                            } => {
+                                                let _ = event_tx.send(ClientEvent::RepoBundleResponse {
+                                                    success,
+                                                    bundle_base64,
+                                                    error,
+                                                });
+                                            }
+                                            NetMessage::FileFetchResponse { files } => {
+                                                let _ = event_tx.send(ClientEvent::FileFetchResponse(files));
+                                            }
                                             _ => {}
                                         }
                                     }
@@ -420,6 +454,85 @@ impl TunnelClient {
             text: text.into(),
         })
         .await
+    }
+
+    /// Request the host's workspace file manifest.
+    pub async fn request_repo_manifest(&self) -> Result<Vec<ManifestEntry>, NetError> {
+        let mut rx = self.subscribe();
+        self.send_message(NetMessage::RepoManifestRequest).await?;
+        let res = tokio::time::timeout(Duration::from_secs(15), async {
+            while let Ok(ev) = rx.recv().await {
+                match ev {
+                    ClientEvent::RepoManifestResponse(entries) => return Ok(entries),
+                    ClientEvent::Disconnected => {
+                        return Err(NetError::ConnectionClosed);
+                    }
+                    _ => {}
+                }
+            }
+            Err(NetError::ConnectionClosed)
+        })
+        .await;
+        match res {
+            Ok(inner) => inner,
+            Err(_) => Err(NetError::Handshake("Timed out waiting for repo manifest".into())),
+        }
+    }
+
+    /// Request a compressed Git bundle of the host's repository.
+    pub async fn request_repo_bundle(&self) -> Result<Option<Vec<u8>>, NetError> {
+        let mut rx = self.subscribe();
+        self.send_message(NetMessage::RepoBundleRequest).await?;
+        let res = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Ok(ev) = rx.recv().await {
+                match ev {
+                    ClientEvent::RepoBundleResponse {
+                        success,
+                        bundle_base64,
+                        ..
+                    } => {
+                        if success {
+                            if let Some(b64) = bundle_base64 {
+                                return Ok(Some(sync::decode_base64(&b64)?));
+                            }
+                        }
+                        return Ok(None);
+                    }
+                    ClientEvent::Disconnected => return Err(NetError::ConnectionClosed),
+                    _ => {}
+                }
+            }
+            Err(NetError::ConnectionClosed)
+        })
+        .await;
+        match res {
+            Ok(inner) => inner,
+            Err(_) => Err(NetError::Handshake("Timed out waiting for git bundle".into())),
+        }
+    }
+
+    /// Fetch specific files from the host by relative path.
+    pub async fn fetch_files(&self, paths: Vec<String>) -> Result<Vec<SyncedFile>, NetError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut rx = self.subscribe();
+        self.send_message(NetMessage::FileFetchRequest { paths }).await?;
+        let res = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Ok(ev) = rx.recv().await {
+                match ev {
+                    ClientEvent::FileFetchResponse(files) => return Ok(files),
+                    ClientEvent::Disconnected => return Err(NetError::ConnectionClosed),
+                    _ => {}
+                }
+            }
+            Err(NetError::ConnectionClosed)
+        })
+        .await;
+        match res {
+            Ok(inner) => inner,
+            Err(_) => Err(NetError::Handshake("Timed out waiting for file fetch".into())),
+        }
     }
 
     /// Disconnect from the session and abort background sync workers.

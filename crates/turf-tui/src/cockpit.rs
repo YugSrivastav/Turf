@@ -1654,11 +1654,16 @@ impl TerminalCockpit {
         };
         draw_modal_box(modal, buf, COLOR_ACCENT);
 
-        let header = "command (/task, /lock, /split-h, /tab, /quit)";
+        let header = "Command Palette  (/task, /lock, /split-h, /tab, /quit)";
         for (i, ch) in header.chars().take((box_w - 4) as usize).enumerate() {
             let cell = &mut buf[(modal.x + 2 + i as u16, modal.y + 1)];
             cell.set_char(ch);
-            cell.set_style(Style::default().bg(COLOR_HEADER_BG).fg(COLOR_TEXT_MUTED));
+            cell.set_style(
+                Style::default()
+                    .bg(COLOR_HEADER_BG)
+                    .fg(COLOR_ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            );
         }
         let input_y = modal.y + 2;
         for x in (modal.x + 2)..(modal.x + box_w - 2) {
@@ -1666,11 +1671,12 @@ impl TerminalCockpit {
             cell.set_char(' ');
             cell.set_style(Style::default().bg(COLOR_MUTED_BORDER).fg(COLOR_TEXT_PRIMARY));
         }
-        let prompt = format!("> {}", self.input_state.value);
+        let prompt = format!("> {}█", self.input_state.value);
         for (i, ch) in prompt.chars().take((box_w - 4) as usize).enumerate() {
             let cell = &mut buf[(modal.x + 2 + i as u16, input_y)];
             cell.set_char(ch);
-            cell.set_style(Style::default().bg(COLOR_MUTED_BORDER).fg(COLOR_TEXT_PRIMARY));
+            let fg = if i == 0 { COLOR_ACCENT } else { COLOR_TEXT_PRIMARY };
+            cell.set_style(Style::default().bg(COLOR_MUTED_BORDER).fg(fg));
         }
     }
 
@@ -1714,13 +1720,13 @@ impl TerminalCockpit {
                 let is_left = dx == 0;
                 let is_right = dx == box_w - 1;
                 let ch = if is_top && is_left {
-                    '┌'
+                    '╭'
                 } else if is_top && is_right {
-                    '┐'
+                    '╮'
                 } else if is_bot && is_left {
-                    '└'
+                    '╰'
                 } else if is_bot && is_right {
-                    '┘'
+                    '╯'
                 } else if is_top || is_bot {
                     '─'
                 } else if is_left || is_right {
@@ -1882,6 +1888,32 @@ fn rect_contains(rect: Rect, x: u16, y: u16) -> bool {
 fn draw_modal_box(rect: Rect, buf: &mut Buffer, border_fg: ratatui::style::Color) {
     let bg_style = Style::default().bg(COLOR_HEADER_BG).fg(COLOR_TEXT_PRIMARY);
     let border_style = Style::default().bg(COLOR_HEADER_BG).fg(border_fg);
+    let shadow_style = Style::default().bg(COLOR_CRUST).fg(COLOR_CRUST);
+
+    // Subtle 1-cell drop shadow on right and bottom edges
+    if rect.height > 1 && rect.x + rect.width < buf.area().width {
+        let sx = rect.x + rect.width;
+        for dy in 1..=rect.height {
+            let sy = rect.y + dy;
+            if sy < buf.area().height {
+                let cell = &mut buf[(sx, sy)];
+                cell.set_char(' ');
+                cell.set_style(shadow_style);
+            }
+        }
+    }
+    if rect.width > 1 && rect.y + rect.height < buf.area().height {
+        let sy = rect.y + rect.height;
+        for dx in 1..=rect.width {
+            let sx = rect.x + dx;
+            if sx < buf.area().width {
+                let cell = &mut buf[(sx, sy)];
+                cell.set_char(' ');
+                cell.set_style(shadow_style);
+            }
+        }
+    }
+
     for dy in 0..rect.height {
         for dx in 0..rect.width {
             let x = rect.x + dx;
@@ -1894,13 +1926,13 @@ fn draw_modal_box(rect: Rect, buf: &mut Buffer, border_fg: ratatui::style::Color
             let is_left = dx == 0;
             let is_right = dx == rect.width - 1;
             let ch = if is_top && is_left {
-                '┌'
+                '╭'
             } else if is_top && is_right {
-                '┐'
+                '╮'
             } else if is_bot && is_left {
-                '└'
+                '╰'
             } else if is_bot && is_right {
-                '┘'
+                '╯'
             } else if is_top || is_bot {
                 '─'
             } else if is_left || is_right {

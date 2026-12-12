@@ -150,8 +150,13 @@ async fn test_graceful_client_disconnect_without_killing_child_processes() {
         .await
         .expect("Failed to connect client1");
 
+    #[cfg(unix)]
+    let sleep_cmd = "sleep 30".to_string();
+    #[cfg(windows)]
+    let sleep_cmd = "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\"".to_string();
+
     let pane_id = client1
-        .spawn_pane(1, None, Some("sleep 30".to_string()))
+        .spawn_pane(1, None, Some(sleep_cmd))
         .await
         .expect("Failed to spawn pane with sleep command");
 
