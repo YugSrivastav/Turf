@@ -784,3 +784,100 @@ fn test_unlimited_scrollable_tabs_and_tab_context_menu() {
     assert_eq!(cockpit.tabs.len(), 19);
     assert!(layout.tab_strip_area.height == 1);
 }
+
+#[test]
+fn test_key_release_events_are_ignored_to_prevent_double_typing() {
+    use crossterm::event::KeyEventKind;
+
+    let mut cockpit = TerminalCockpit::new_headless("TURF-WIN", "HOST", "yug", 30, 100);
+
+    // Open command modal to easily inspect exact character count
+    cockpit.handle_key(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE));
+    assert_eq!(cockpit.focus, FocusArea::Input);
+
+    // Press + Release for 'a' (simulates Windows ConPTY / Crossterm behavior)
+    assert!(cockpit.handle_key(KeyEvent::new_with_kind(
+        KeyCode::Char('a'),
+        KeyModifiers::NONE,
+        KeyEventKind::Press,
+    )));
+    assert!(!cockpit.handle_key(KeyEvent::new_with_kind(
+        KeyCode::Char('a'),
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+    )));
+    // Held-key Repeat must still work
+    assert!(cockpit.handle_key(KeyEvent::new_with_kind(
+        KeyCode::Char('g'),
+        KeyModifiers::NONE,
+        KeyEventKind::Repeat,
+    )));
+    assert!(!cockpit.handle_key(KeyEvent::new_with_kind(
+        KeyCode::Char('g'),
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+    )));
+
+    assert_eq!(cockpit.input_state.value, "ag");
+}
+
+#[test]
+fn test_agent_launcher_modal_shows_only_agy_and_guided_install_flow() {
+    use turf_tui::{AgentCli, AgentLauncherStep};
+
+    let mut cockpit = TerminalCockpit::new_headless("TURF-AGY", "HOST", "yug", 30, 100);
+
+    // Open via Alt+A
+    assert!(cockpit.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT)));
+    assert!(cockpit.agent_launcher.active);
+    assert_eq!(cockpit.agent_launcher.step, AgentLauncherStep::SelectCli);
+    assert_eq!(AgentCli::ALL.len(), 1);
+    assert_eq!(AgentCli::ALL[0], AgentCli::Antigravity);
+
+    // Render SelectCli step and verify only Antigravity (agy) is shown
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| cockpit.render(f.area(), f.buffer_mut()))
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let mut screen = String::new();
+    for y in 0..30 {
+        for x in 0..100 {
+            screen.push_str(buf.cell((x, y)).unwrap().symbol());
+        }
+    }
+    assert!(screen.contains("Antigravity (agy)"));
+    assert!(screen.contains("[installed") || screen.contains("[install]"));
+    assert!(!screen.contains("[ready]"));
+    assert!(!screen.contains("╭"));
+    assert!(!screen.contains("Claude"));
+    assert!(!screen.contains("Codex"));
+
+    // Simulate missing agy -> Enter should transition into guided install step
+    cockpit.agent_launcher.last_lookup = Some(turf_tui::AgyLookup::NotFound);
+    std::env::set_var("TURF_AGY_BIN", "__turf_nonexistent_agy_bin__");
+    cockpit.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    std::env::remove_var("TURF_AGY_BIN");
+
+    assert!(cockpit.agent_launcher.active);
+    assert_eq!(cockpit.agent_launcher.step, AgentLauncherStep::AgyNotFound);
+
+    terminal
+        .draw(|f| cockpit.render(f.area(), f.buffer_mut()))
+        .unwrap();
+    let buf2 = terminal.backend().buffer();
+    let mut screen2 = String::new();
+    for y in 0..30 {
+        for x in 0..100 {
+            screen2.push_str(buf2.cell((x, y)).unwrap().symbol());
+        }
+    }
+    assert!(screen2.contains("not installed"));
+    assert!(screen2.contains("antigravity.google/cli/install."));
+
+    // Esc dismisses cleanly back to Terminal focus
+    cockpit.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!cockpit.agent_launcher.active);
+    assert_eq!(cockpit.focus, FocusArea::Terminal);
+}

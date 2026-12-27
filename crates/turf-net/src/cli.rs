@@ -183,27 +183,305 @@ pub fn normalize_workspace_path(input: &str) -> PathBuf {
     }
 }
 
-/// Validate that the user entered a real, accessible local repository directory path.
+/// Result of invoking the OS native folder picker dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderPickerOutcome {
+    Selected(PathBuf),
+    Cancelled,
+    Unavailable,
+}
+
+/// Detect the host machine's active LAN IPv4 address without sending network traffic.
+/// Falls back to `127.0.0.1` when offline or when no default route exists.
+pub fn detect_local_lan_ip() -> String {
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                let ip = addr.ip();
+                if !ip.is_unspecified() && !ip.is_loopback() {
+                    return ip.to_string();
+                }
+            }
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+/// Open the native OS folder picker dialog pre-seeded with `initial_dir`.
+/// Returns `Unavailable` on headless terminals, CI, or when `TURF_NO_DIALOG=1`.
+pub fn pick_folder_native(initial_dir: Option<&Path>) -> FolderPickerOutcome {
+    if env::args().any(|a| a == "--no-cockpit")
+        || !io::stdin().is_terminal()
+        || !io::stdout().is_terminal()
+    {
+        return FolderPickerOutcome::Unavailable;
+    }
+    if let Ok(val) = env::var("TURF_NO_DIALOG") {
+        if matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes") {
+            return FolderPickerOutcome::Unavailable;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let start = initial_dir
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_string_lossy().replace('\'', "''"))
+            .unwrap_or_default();
+        let script = format!(
+            concat!(
+                "Add-Type -AssemblyName System.Windows.Forms; ",
+                "$owner = New-Object System.Windows.Forms.Form; ",
+                "$owner.TopMost = $true; ",
+                "$owner.StartPosition = 'CenterScreen'; ",
+                "$owner.Width = 0; $owner.Height = 0; $owner.ShowInTaskbar = $false; ",
+                "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; ",
+                "$dlg.Description = 'Select the project folder to host with Turf'; ",
+                "$dlg.ShowNewFolderButton = $true; ",
+                "if ('{start}' -ne '' -and (Test-Path -LiteralPath '{start}')) {{ $dlg.SelectedPath = '{start}' }}; ",
+                "$res = $dlg.ShowDialog($owner); ",
+                "$owner.Dispose(); ",
+                "if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {{ ",
+                "[Console]::Out.Write($dlg.SelectedPath) ",
+                "}}"
+            ),
+            start = start
+        );
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        match output {
+            Ok(out) if out.status.success() => {
+                let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if selected.is_empty() {
+                    FolderPickerOutcome::Cancelled
+                } else {
+                    FolderPickerOutcome::Selected(PathBuf::from(selected))
+                }
+            }
+            _ => FolderPickerOutcome::Unavailable,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let script = match initial_dir.filter(|p| p.is_dir()) {
+            Some(dir) => {
+                let escaped = dir.to_string_lossy().replace('"', "\\\"");
+                format!(
+                    "POSIX path of (choose folder with prompt \"Select the project folder to host with Turf\" default location POSIX file \"{escaped}\")"
+                )
+            }
+            None => {
+                "POSIX path of (choose folder with prompt \"Select the project folder to host with Turf\")"
+                    .to_string()
+            }
+        };
+        let output = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        match output {
+            Ok(out) if out.status.success() => {
+                let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if selected.is_empty() {
+                    FolderPickerOutcome::Cancelled
+                } else {
+                    FolderPickerOutcome::Selected(PathBuf::from(selected))
+                }
+            }
+            Ok(_) => FolderPickerOutcome::Cancelled,
+            Err(_) => FolderPickerOutcome::Unavailable,
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = initial_dir;
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--directory",
+                "--title=Select the project folder to host with Turf",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                let selected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !selected.is_empty() {
+                    return FolderPickerOutcome::Selected(PathBuf::from(selected));
+                }
+            }
+            if out.status.code() == Some(1) {
+                return FolderPickerOutcome::Cancelled;
+            }
+        }
+        FolderPickerOutcome::Unavailable
+    }
+}
+
+fn is_windows_reserved_device_name(segment: &str) -> bool {
+    let base = segment
+        .split('.')
+        .next()
+        .unwrap_or(segment)
+        .trim()
+        .to_ascii_uppercase();
+    matches!(
+        base.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn is_dangerous_system_directory(path: &Path) -> bool {
+    // Reject filesystem / drive roots (e.g. `C:\`, `D:\`, `/`)
+    if path.parent().is_none() {
+        return true;
+    }
+
+    let raw = path.to_string_lossy();
+    let lower = raw.to_ascii_lowercase().replace('\\', "/");
+    let trimmed = lower.trim_end_matches('/');
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(rest) = trimmed.strip_prefix("//?/") {
+            let rest = rest.trim_end_matches('/');
+            if rest.len() == 2 && rest.as_bytes()[1] == b':' {
+                return true;
+            }
+        }
+        // Windows system folders across any drive letter
+        if let Some((_, after_drive)) = trimmed.split_once(":/") {
+            let after = after_drive.trim_end_matches('/');
+            if after == "windows"
+                || after.starts_with("windows/")
+                || after == "program files"
+                || after.starts_with("program files/")
+                || after == "program files (x86)"
+                || after.starts_with("program files (x86)/")
+                || after == "system volume information"
+                || after.starts_with("system volume information/")
+                || after == "$recycle.bin"
+                || after.starts_with("$recycle.bin/")
+            {
+                return true;
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if matches!(
+            trimmed,
+            "/etc" | "/proc" | "/sys" | "/dev" | "/bin" | "/sbin" | "/usr" | "/boot" | "/system"
+        ) || trimmed.starts_with("/etc/")
+            || trimmed.starts_with("/proc/")
+            || trimmed.starts_with("/sys/")
+            || trimmed.starts_with("/dev/")
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Validate that the user entered a real, safe, accessible local project directory path.
 pub fn validate_host_directory(input: &str) -> Result<PathBuf, String> {
+    if input.chars().any(|c| c == '\0' || (c.is_control() && c != '\r' && c != '\n')) {
+        return Err("Invalid path: contains unsupported control characters.".to_string());
+    }
+
     let trimmed = input.trim().trim_matches('"').trim_matches('\'').trim();
     if trimmed.is_empty() {
         return Err(
-            "Invalid path: please paste a valid repository folder path.".to_string(),
+            "Invalid path: please select or enter a valid project folder path.".to_string(),
         );
     }
 
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://")
         || lower.starts_with("https://")
+        || lower.starts_with("ftp://")
+        || lower.starts_with("file://")
+        || lower.starts_with("ws://")
+        || lower.starts_with("wss://")
         || lower.starts_with("ssh://")
         || lower.starts_with("git@")
     {
         return Err(
-            "Invalid path: enter a local file/folder path on disk, not a URL.".to_string(),
+            "Invalid path: enter a local folder path on disk, not a URL.".to_string(),
         );
     }
 
+    if lower.starts_with(r"\\.\") || lower.starts_with(r"\\?\pipe\") {
+        return Err(
+            "Invalid path: device and pipe paths cannot be hosted as a workspace.".to_string(),
+        );
+    }
+
+    if trimmed.contains(['*', '?', '<', '>', '|']) && !trimmed.starts_with(r"\\?\") {
+        return Err(
+            "Invalid path: folder paths cannot contain wildcard or reserved characters (* ? < > |)."
+                .to_string(),
+        );
+    }
+
+    for seg in trimmed.split(['/', '\\']) {
+        if !seg.is_empty() && is_windows_reserved_device_name(seg) {
+            return Err(format!(
+                "Invalid path: '{}' is a reserved Windows device name.",
+                seg
+            ));
+        }
+    }
+
     let resolved = normalize_workspace_path(trimmed);
+
+    // Check symlink metadata first so broken symlinks get a clear message
+    match std::fs::symlink_metadata(&resolved) {
+        Ok(meta) if meta.file_type().is_symlink() && !resolved.exists() => {
+            return Err(format!(
+                "Invalid path: '{}' is a broken shortcut/symlink.",
+                resolved.display()
+            ));
+        }
+        Err(_) if !resolved.exists() => {
+            return Err(format!(
+                "Invalid path: '{}' does not exist.",
+                resolved.display()
+            ));
+        }
+        _ => {}
+    }
+
     if !resolved.exists() {
         return Err(format!(
             "Invalid path: '{}' does not exist.",
@@ -212,20 +490,28 @@ pub fn validate_host_directory(input: &str) -> Result<PathBuf, String> {
     }
     if !resolved.is_dir() {
         return Err(format!(
-            "Invalid path: '{}' is a file, not a folder. Paste the repo folder path.",
+            "Invalid path: '{}' is a file, not a folder. Select the folder containing your project.",
             resolved.display()
         ));
     }
-    if let Err(err) = std::fs::read_dir(&resolved) {
+
+    let canonical = strip_windows_verbatim_prefix(resolved.canonicalize().unwrap_or(resolved));
+    if is_dangerous_system_directory(&canonical) {
         return Err(format!(
-            "Invalid path: cannot access '{}' ({}).",
-            resolved.display(),
+            "Invalid path: refusing to host system or drive-root directory '{}'. Pick a specific project folder.",
+            canonical.display()
+        ));
+    }
+
+    if let Err(err) = std::fs::read_dir(&canonical) {
+        return Err(format!(
+            "Invalid path: cannot read '{}' ({}).",
+            canonical.display(),
             err
         ));
     }
 
-    let canonical = resolved.canonicalize().unwrap_or(resolved);
-    Ok(strip_windows_verbatim_prefix(canonical))
+    Ok(canonical)
 }
 
 fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
@@ -457,8 +743,9 @@ pub async fn run_host(target_dir: &Path, port: u16) -> Result<(), NetError> {
             .and_then(|n| n.to_str())
             .unwrap_or("turf")
             .to_string();
+        let lan_ip = detect_local_lan_ip();
         cockpit.sidebar_state.current_space = space_name;
-        cockpit.sidebar_state.mode_label = format!("host · :{}", local_addr.port());
+        cockpit.sidebar_state.mode_label = format!("host · {}:{}", lan_ip, local_addr.port());
         if let Some(branch) = detect_git_branch(target_dir) {
             cockpit.sidebar_state.current_branch = branch;
         }
@@ -522,6 +809,7 @@ pub async fn run_host(target_dir: &Path, port: u16) -> Result<(), NetError> {
     }
 
     // Headless / non-terminal waiting mode (for automated tests or headless environments)
+    let lan_ip = detect_local_lan_ip();
     println!(
         "\n  \x1b[1;32m⚡ TURF CREATED: \x1b[1;33m{}\x1b[0m",
         room_code
@@ -531,10 +819,12 @@ pub async fn run_host(target_dir: &Path, port: u16) -> Result<(), NetError> {
         target_dir.display()
     );
     println!(
-        "  \x1b[2m🌐 Local Endpoint: \x1b[36mws://{}\x1b[0m",
-        local_addr
+        "  \x1b[2m🌐 Share (same Wi-Fi / hotspot): \x1b[36mturf join {} {}:{}\x1b[0m",
+        room_code,
+        lan_ip,
+        local_addr.port()
     );
-    println!("  \x1b[2m🔗 Share this Session ID with your collaborator to join!\x1b[0m\n");
+    println!("  \x1b[2m🔗 Keep both devices on the same Wi-Fi, LAN, or hotspot to connect.\x1b[0m\n");
 
     let mut event_rx = server.subscribe();
     tokio::spawn(async move {
@@ -971,104 +1261,193 @@ pub async fn run_attach(session_code: &str) -> Result<(), NetError> {
     Ok(())
 }
 
-/// Interactive launcher prompt conforming to [MD-041].
+/// Interactive launcher prompt conforming to [MD-041] and [MD-059].
 pub async fn run_interactive_prompt() -> Result<(), NetError> {
-    print_splash();
-
-    println!(
-        "  \x1b[38;2;137;180;250m[1]\x1b[0m \x1b[1mCreate a Turf\x1b[0m   \x1b[38;2;108;112;134m(Host a local folder / live session)\x1b[0m"
-    );
-    println!(
-        "  \x1b[38;2;166;227;161m[2]\x1b[0m \x1b[1mJoin a Turf\x1b[0m     \x1b[38;2;108;112;134m(Connect to an active room code)\x1b[0m"
-    );
-    println!(
-        "  \x1b[38;2;137;220;235m[3]\x1b[0m \x1b[1mAttach Session\x1b[0m  \x1b[38;2;108;112;134m(Re-attach to background daemon session)\x1b[0m"
-    );
-    println!("  \x1b[38;2;108;112;134m[4] Exit\x1b[0m\n");
-
-    print!("  \x1b[38;2;137;180;250mSelect option [1-4]: \x1b[0m");
-    io::stdout().flush().ok();
-
-    let mut line = String::new();
     let stdin = io::stdin();
-    stdin.lock().read_line(&mut line).ok();
-    let choice = line.trim();
 
-    match choice {
-        "1" => {
-            print!("\x1b[2J\x1b[1;1H");
-            print_splash();
-            println!(
-                "  \x1b[1mHost a Repository\x1b[0m\n  \x1b[2mPaste the local folder/file path of the repository you want to host.\n  (e.g. C:\\Users\\you\\repo or /home/you/repo)\x1b[0m\n"
-            );
-            let target_dir = loop {
-                print!("  \x1b[32mPaste repository path: \x1b[0m");
-                io::stdout().flush().ok();
-                let mut dir_line = String::new();
-                let read_bytes = stdin.lock().read_line(&mut dir_line).unwrap_or(0);
-                if read_bytes == 0 {
-                    println!("\n  Exiting.");
-                    return Ok(());
-                }
-                match validate_host_directory(&dir_line) {
-                    Ok(valid_dir) => break valid_dir,
-                    Err(err_msg) => {
-                        println!("  \x1b[31m{err_msg}\x1b[0m\n");
-                    }
-                }
-            };
-            if env::args().any(|a| a == "--open" || a == "--open-folder") {
-                open_file_manager(&target_dir);
+    loop {
+        print!("\x1b[2J\x1b[1;1H");
+        print_splash();
+
+        println!(
+            "  \x1b[38;2;249;226;175m● Local network:\x1b[0m \x1b[38;2;205;214;244mboth laptops must be on the same Wi-Fi, LAN, or hotspot\x1b[0m"
+        );
+        println!(
+            "  \x1b[38;2;108;112;134m  (direct encrypted connection · Bluetooth & cloud relay not supported yet)\x1b[0m\n"
+        );
+
+        println!(
+            "  \x1b[38;2;137;180;250m[1]\x1b[0m \x1b[1mCreate a Turf\x1b[0m   \x1b[38;2;108;112;134m(Pick a folder to host for your collaborator)\x1b[0m"
+        );
+        println!(
+            "  \x1b[38;2;166;227;161m[2]\x1b[0m \x1b[1mJoin a Turf\x1b[0m     \x1b[38;2;108;112;134m(Enter host's room code & LAN IP)\x1b[0m"
+        );
+        println!(
+            "  \x1b[38;2;137;220;235m[3]\x1b[0m \x1b[1mAttach Session\x1b[0m  \x1b[38;2;108;112;134m(Re-attach to background daemon session)\x1b[0m"
+        );
+        println!("  \x1b[38;2;108;112;134m[4] Exit\x1b[0m\n");
+
+        let choice = loop {
+            print!("  \x1b[38;2;137;180;250mSelect option [1-4]: \x1b[0m");
+            io::stdout().flush().ok();
+
+            let mut line = String::new();
+            let read = stdin.lock().read_line(&mut line).unwrap_or(0);
+            if read == 0 {
+                println!("\n  Exiting.");
+                return Ok(());
             }
-            run_host(&target_dir, 0).await?;
-        }
-        "2" => {
-            print!("\x1b[2J\x1b[1;1H");
-            print_splash();
-            let room_code = loop {
-                print!("  \x1b[38;2;166;227;161mSession ID (e.g. TURF-XXXX): \x1b[0m");
+            let c = line.trim().to_string();
+            if matches!(c.as_str(), "1" | "2" | "3" | "4") {
+                break c;
+            }
+            println!("  \x1b[38;2;243;139;168mPlease enter 1, 2, 3, or 4.\x1b[0m\n");
+        };
+
+        match choice.as_str() {
+            "1" => {
+                print!("\x1b[2J\x1b[1;1H");
+                print_splash();
+                println!("  \x1b[1mHost a Project Folder\x1b[0m");
+                println!(
+                    "  \x1b[2mOpening your file explorer — pick the folder to host and click OK.\x1b[0m\n"
+                );
+                io::stdout().flush().ok();
+
+                let start_dir = env::current_dir().ok();
+                let mut open_picker_now = true;
+                let mut returned_to_menu = false;
+
+                let target_dir = loop {
+                    if open_picker_now {
+                        open_picker_now = false;
+                        match pick_folder_native(start_dir.as_deref()) {
+                            FolderPickerOutcome::Selected(picked) => {
+                                match validate_host_directory(&picked.to_string_lossy()) {
+                                    Ok(valid_dir) => break valid_dir,
+                                    Err(err_msg) => {
+                                        println!("  \x1b[31m{err_msg}\x1b[0m\n");
+                                    }
+                                }
+                            }
+                            FolderPickerOutcome::Cancelled => {
+                                println!(
+                                    "  \x1b[38;2;249;226;175mFolder picker closed.\x1b[0m Press Enter to open it again, paste a path, or type 'back'."
+                                );
+                            }
+                            FolderPickerOutcome::Unavailable => {
+                                println!(
+                                    "  \x1b[2mFile explorer dialog unavailable here — paste a local folder path, or type 'back'.\x1b[0m"
+                                );
+                            }
+                        }
+                    }
+
+                    print!(
+                        "  \x1b[32mFolder path [Enter = browse, 'back' = menu]: \x1b[0m"
+                    );
+                    io::stdout().flush().ok();
+                    let mut dir_line = String::new();
+                    let read_bytes = stdin.lock().read_line(&mut dir_line).unwrap_or(0);
+                    if read_bytes == 0 {
+                        println!("\n  Exiting.");
+                        return Ok(());
+                    }
+                    let trimmed = dir_line.trim();
+                    if trimmed.eq_ignore_ascii_case("back")
+                        || trimmed.eq_ignore_ascii_case("b")
+                        || trimmed.eq_ignore_ascii_case("q")
+                    {
+                        returned_to_menu = true;
+                        break PathBuf::new();
+                    }
+                    if trimmed.is_empty() {
+                        open_picker_now = true;
+                        continue;
+                    }
+                    match validate_host_directory(&dir_line) {
+                        Ok(valid_dir) => break valid_dir,
+                        Err(err_msg) => {
+                            println!("  \x1b[31m{err_msg}\x1b[0m\n");
+                        }
+                    }
+                };
+
+                if returned_to_menu {
+                    continue;
+                }
+                if env::args().any(|a| a == "--open" || a == "--open-folder") {
+                    open_file_manager(&target_dir);
+                }
+                run_host(&target_dir, 0).await?;
+                return Ok(());
+            }
+            "2" => {
+                print!("\x1b[2J\x1b[1;1H");
+                print_splash();
+                println!(
+                    "  \x1b[1mJoin a Turf\x1b[0m\n  \x1b[2mMake sure you are on the same Wi-Fi, LAN, or hotspot as the host.\n  Type 'back' at any prompt to return to the menu.\x1b[0m\n"
+                );
+                let mut returned_to_menu = false;
+                let room_code = loop {
+                    print!("  \x1b[38;2;166;227;161mSession ID (e.g. TURF-XXXX): \x1b[0m");
+                    io::stdout().flush().ok();
+                    let mut code_line = String::new();
+                    if stdin.lock().read_line(&mut code_line).unwrap_or(0) == 0 {
+                        println!("\n  Exiting.");
+                        return Ok(());
+                    }
+                    let trimmed = code_line.trim().to_string();
+                    if trimmed.eq_ignore_ascii_case("back")
+                        || trimmed.eq_ignore_ascii_case("b")
+                        || trimmed.eq_ignore_ascii_case("q")
+                    {
+                        returned_to_menu = true;
+                        break String::new();
+                    }
+                    if !trimmed.is_empty() {
+                        break trimmed;
+                    }
+                    println!("  \x1b[38;2;243;139;168mPlease enter a valid room code.\x1b[0m\n");
+                };
+                if returned_to_menu {
+                    continue;
+                }
+
+                print!(
+                    "  \x1b[38;2;137;220;235mHost IP/address [Enter for ws://127.0.0.1:7873]: \x1b[0m"
+                );
+                io::stdout().flush().ok();
+                let mut url_line = String::new();
+                stdin.lock().read_line(&mut url_line).ok();
+                if url_line.trim().eq_ignore_ascii_case("back") {
+                    continue;
+                }
+
+                if let Err(err) = run_join(&room_code, &url_line).await {
+                    eprintln!("\n  \x1b[38;2;243;139;168m✖ {err}\x1b[0m\n");
+                    return Err(err);
+                }
+                return Ok(());
+            }
+            "3" => {
+                print!("\x1b[2J\x1b[1;1H");
+                print_splash();
+                print!("  \x1b[32mSession ID [default: default]: \x1b[0m");
                 io::stdout().flush().ok();
                 let mut code_line = String::new();
-                if stdin.lock().read_line(&mut code_line).unwrap_or(0) == 0 {
-                    println!("\n  Exiting.");
-                    return Ok(());
-                }
-                let trimmed = code_line.trim().to_string();
-                if !trimmed.is_empty() {
-                    break trimmed;
-                }
-                println!("  \x1b[38;2;243;139;168mPlease enter a valid room code.\x1b[0m\n");
-            };
-
-            print!(
-                "  \x1b[38;2;137;220;235mHost address [Enter for ws://127.0.0.1:7873]: \x1b[0m"
-            );
-            io::stdout().flush().ok();
-            let mut url_line = String::new();
-            stdin.lock().read_line(&mut url_line).ok();
-
-            if let Err(err) = run_join(&room_code, &url_line).await {
-                eprintln!("\n  \x1b[38;2;243;139;168m✖ {err}\x1b[0m\n");
-                return Err(err);
+                stdin.lock().read_line(&mut code_line).ok();
+                let trimmed = code_line.trim();
+                let session_code = if trimmed.is_empty() { "default" } else { trimmed };
+                run_attach(session_code).await?;
+                return Ok(());
+            }
+            _ => {
+                println!("  Exiting.");
+                return Ok(());
             }
         }
-        "3" => {
-            print!("\x1b[2J\x1b[1;1H");
-            print_splash();
-            print!("  \x1b[32mSession ID [default: default]: \x1b[0m");
-            io::stdout().flush().ok();
-            let mut code_line = String::new();
-            stdin.lock().read_line(&mut code_line).ok();
-            let trimmed = code_line.trim();
-            let session_code = if trimmed.is_empty() { "default" } else { trimmed };
-            run_attach(session_code).await?;
-        }
-        _ => {
-            println!("  Exiting.");
-        }
     }
-
-    Ok(())
 }
 
 /// Handle daemon subcommands (`turf daemon start`, `turf daemon stop`, `turf daemon status`, `turf daemon run`).
@@ -1452,30 +1831,9 @@ pub async fn main_cli() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
 
     if args.len() <= 1 {
-        // Auto-detect and connect to daemon, falling back cleanly to in-process mode
-        match turf_daemon::ensure_daemon_running().await {
-            Ok(sock_path) => {
-                tracing::info!("Connected to TurfCode daemon at {}", sock_path.display());
-                if let Ok(client) = turf_daemon::DaemonClient::connect(&sock_path).await {
-                    if let Ok(status) = client.status().await {
-                        if status.active_panes > 0 {
-                            tracing::info!(
-                                "Active panes ({}) detected in background daemon; re-attaching...",
-                                status.active_panes
-                            );
-                            run_attach("default").await?;
-                            return Ok(());
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "Daemon auto-start unavailable ({}); falling back to standalone in-process mode",
-                    e
-                );
-            }
-        }
+        // Always show the interactive launcher menu so bare `turf` behaves consistently.
+        // Users who want to re-attach a background session choose [3] Attach Session
+        // or run `turf attach [name]`.
         run_interactive_prompt().await?;
         return Ok(());
     }
@@ -1585,15 +1943,45 @@ mod tests {
     fn test_validate_host_directory_cases() {
         assert!(validate_host_directory("").is_err());
         assert!(validate_host_directory("   ").is_err());
+        assert!(validate_host_directory("C:\\foo\0bar").is_err());
         assert!(validate_host_directory("https://github.com/org/repo").is_err());
+        assert!(validate_host_directory("file:///C:/Users/dev").is_err());
+        assert!(validate_host_directory("ws://127.0.0.1:7873").is_err());
+        assert!(validate_host_directory(r"\\.\pipe\turf").is_err());
+        assert!(validate_host_directory(r"C:\bad*path?").is_err());
+        assert!(validate_host_directory(r"C:\Projects\CON").is_err());
+        assert!(validate_host_directory(r"C:\Projects\NUL.txt").is_err());
+
+        #[cfg(target_os = "windows")]
+        {
+            assert!(validate_host_directory(r"C:\").is_err());
+            assert!(validate_host_directory(r"C:\Windows").is_err());
+            assert!(validate_host_directory(r"C:\Windows\System32").is_err());
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(validate_host_directory("/").is_err());
+            assert!(validate_host_directory("/etc").is_err());
+        }
+
         let temp = tempdir().unwrap();
         let ok = validate_host_directory(temp.path().to_str().unwrap());
         assert!(ok.is_ok());
+
+        // Quoted path with surrounding whitespace should still resolve cleanly
+        let quoted = format!("  \"{}\"  ", temp.path().display());
+        assert!(validate_host_directory(&quoted).is_ok());
 
         let file_path = temp.path().join("file.txt");
         std::fs::write(&file_path, "hi").unwrap();
         assert!(validate_host_directory(file_path.to_str().unwrap()).is_err());
         assert!(validate_host_directory(temp.path().join("missing").to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn test_detect_local_lan_ip_is_valid_ip() {
+        let ip = detect_local_lan_ip();
+        assert!(ip.parse::<std::net::IpAddr>().is_ok());
     }
 
     #[cfg(not(target_os = "windows"))]

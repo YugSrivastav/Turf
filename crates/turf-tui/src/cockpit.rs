@@ -12,8 +12,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
-    MouseButton, MouseEvent, MouseEventKind,
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -29,6 +29,10 @@ use turf_protocol::intent::{TaskCard, TaskStatus};
 use turf_protocol::ipc::DaemonEvent;
 use turf_protocol::locks::FileLock;
 
+use crate::agent::{
+    agy_install_and_launch_command, agy_install_command_display, agy_launch_command,
+    should_auto_open_launcher, AgentCli, AgentLauncherState, AgentLauncherStep, AgyLookup,
+};
 use crate::input::InputState;
 use crate::keys::key_to_bytes;
 use crate::layout::CockpitLayout;
@@ -101,6 +105,7 @@ pub struct TerminalCockpit {
     pub input_state: InputState,
     pub new_tab_modal: NewTabModalState,
     pub tab_menu: TabContextMenuState,
+    pub agent_launcher: AgentLauncherState,
     pub selection: Option<PaneSelectionState>,
     pub last_area: Rect,
     pub status_toast: Option<(String, Instant)>,
@@ -142,6 +147,7 @@ impl TerminalCockpit {
             input_state: InputState::default(),
             new_tab_modal: NewTabModalState::default(),
             tab_menu: TabContextMenuState::default(),
+            agent_launcher: AgentLauncherState::default(),
             selection: None,
             last_area: Rect::new(0, 0, cols as u16, rows as u16),
             status_toast: None,
@@ -168,6 +174,11 @@ impl TerminalCockpit {
             pane_manager: PaneManager::new(initial_pane),
         };
 
+        let mut agent_launcher = AgentLauncherState::default();
+        if should_auto_open_launcher() {
+            agent_launcher.open();
+        }
+
         Ok(Self {
             session_code: session_code.into(),
             role: role.into(),
@@ -183,6 +194,7 @@ impl TerminalCockpit {
             input_state: InputState::default(),
             new_tab_modal: NewTabModalState::default(),
             tab_menu: TabContextMenuState::default(),
+            agent_launcher,
             selection: None,
             last_area: Rect::new(0, 0, cols, rows),
             status_toast: None,
@@ -284,6 +296,11 @@ impl TerminalCockpit {
             pane_manager,
         };
 
+        let mut agent_launcher = AgentLauncherState::default();
+        if existing_panes.is_empty() && should_auto_open_launcher() {
+            agent_launcher.open();
+        }
+
         Ok(Self {
             session_code: session_code_str,
             role: role.into(),
@@ -299,6 +316,7 @@ impl TerminalCockpit {
             input_state: InputState::default(),
             new_tab_modal: NewTabModalState::default(),
             tab_menu: TabContextMenuState::default(),
+            agent_launcher,
             selection: None,
             last_area: Rect::new(0, 0, cols, rows),
             status_toast: None,
@@ -743,7 +761,75 @@ impl TerminalCockpit {
             "/help" | "/?" => {
                 self.show_help = true;
             }
+            "/agent" | "/agy" => {
+                self.open_agent_launcher();
+            }
             _ => {}
+        }
+    }
+
+    /// Open the centered Agent CLI launcher modal (Antigravity `agy` only for now).
+    pub fn open_agent_launcher(&mut self) {
+        self.agent_launcher.open();
+        self.new_tab_modal.active = false;
+        self.tab_menu.active = false;
+        self.show_help = false;
+        self.focus = FocusArea::Terminal;
+    }
+
+    fn write_command_to_active_pane(&mut self, command: &str) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab_index) {
+            if let Some(pane) = tab.pane_manager.active_pane_mut() {
+                pane.terminal.reset_viewport_scroll();
+                let mut bytes = command.as_bytes().to_vec();
+                bytes.push(b'\r');
+                pane.write_pty(&bytes);
+            }
+        }
+    }
+
+    /// Launch the selected CLI (`Antigravity (agy)`), or transition into the
+    /// guided in-Turf install screen if `agy` is missing or broken locally.
+    pub fn confirm_agent_selection(&mut self) {
+        match self.agent_launcher.step {
+            AgentLauncherStep::SelectCli => {
+                let lookup = self.agent_launcher.recheck();
+                match &lookup {
+                    AgyLookup::OnPath { .. } => {
+                        let cmd = agy_launch_command(&lookup);
+                        self.agent_launcher.close();
+                        self.focus = FocusArea::Terminal;
+                        self.write_command_to_active_pane(&cmd);
+                        self.status_toast = Some((
+                            "launching agy (sign in if prompted)".to_string(),
+                            Instant::now(),
+                        ));
+                    }
+                    AgyLookup::OffPath { .. } => {
+                        let cmd = agy_launch_command(&lookup);
+                        self.agent_launcher.close();
+                        self.focus = FocusArea::Terminal;
+                        self.write_command_to_active_pane(&cmd);
+                        self.status_toast = Some((
+                            "launching verified agy path".to_string(),
+                            Instant::now(),
+                        ));
+                    }
+                    AgyLookup::Broken { .. } | AgyLookup::NotFound => {
+                        self.agent_launcher.step = AgentLauncherStep::AgyNotFound;
+                    }
+                }
+            }
+            AgentLauncherStep::AgyNotFound => {
+                let cmd = agy_install_and_launch_command();
+                self.agent_launcher.close();
+                self.focus = FocusArea::Terminal;
+                self.write_command_to_active_pane(cmd);
+                self.status_toast = Some((
+                    "installing agy in pane — follow output".to_string(),
+                    Instant::now(),
+                ));
+            }
         }
     }
 
@@ -820,7 +906,43 @@ impl TerminalCockpit {
         let col = mouse.column;
         let row = mouse.row;
 
-        // 1. Handle clicks when centered modals are active
+        // 1. Handle clicks when centered modals or the on-screen Agent CLI selector are active
+        if self.agent_launcher.active {
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                let layout = CockpitLayout::calculate(area, self.sidebar_visible);
+                let geom = agent_launcher_screen_geometry(layout.terminal_area, self.agent_launcher.step);
+                if rect_contains(geom.primary_btn, col, row) {
+                    self.confirm_agent_selection();
+                    return true;
+                }
+                if let Some(recheck_btn) = geom.recheck_btn {
+                    if rect_contains(recheck_btn, col, row) {
+                        let lookup = self.agent_launcher.recheck();
+                        if lookup.is_installed() {
+                            self.status_toast = Some((
+                                "agy installed — press Enter to launch".to_string(),
+                                Instant::now(),
+                            ));
+                        }
+                        return true;
+                    }
+                }
+                if rect_contains(geom.cancel_btn, col, row) {
+                    self.agent_launcher.close();
+                    self.focus = FocusArea::Terminal;
+                    return true;
+                }
+                if self.agent_launcher.step == AgentLauncherStep::SelectCli
+                    && rect_contains(geom.option_row, col, row)
+                {
+                    self.agent_launcher.selected = 0;
+                    self.confirm_agent_selection();
+                    return true;
+                }
+            }
+            return true;
+        }
+
         if self.new_tab_modal.active {
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
                 let geom = new_tab_modal_geometry(area);
@@ -1103,6 +1225,12 @@ impl TerminalCockpit {
 
     /// Process a Crossterm keyboard event.
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
+        // Windows (and Kitty-protocol terminals) emit both Press and Release for every keystroke.
+        // Ignore Release events so characters and shortcuts are never doubled.
+        if key.kind == KeyEventKind::Release {
+            return false;
+        }
+
         // --- 0. Help overlay dismissal ---
         if self.show_help {
             if matches!(
@@ -1118,6 +1246,54 @@ impl TerminalCockpit {
                 return true;
             }
             return true;
+        }
+
+        // --- 0a. Centered Agent CLI launcher modal (Antigravity `agy` only) ---
+        if self.agent_launcher.active {
+            match self.agent_launcher.step {
+                AgentLauncherStep::SelectCli => match key.code {
+                    KeyCode::Enter | KeyCode::Char('1') => {
+                        self.confirm_agent_selection();
+                        return true;
+                    }
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
+                        self.agent_launcher.close();
+                        self.focus = FocusArea::Terminal;
+                        return true;
+                    }
+                    KeyCode::Up | KeyCode::Down => {
+                        self.agent_launcher.selected = 0;
+                        return true;
+                    }
+                    KeyCode::Char('r') | KeyCode::Char('R') => {
+                        self.agent_launcher.recheck();
+                        return true;
+                    }
+                    _ => return true,
+                },
+                AgentLauncherStep::AgyNotFound => match key.code {
+                    KeyCode::Enter | KeyCode::Char('i') | KeyCode::Char('I') => {
+                        self.confirm_agent_selection();
+                        return true;
+                    }
+                    KeyCode::Char('r') | KeyCode::Char('R') => {
+                        let lookup = self.agent_launcher.recheck();
+                        if lookup.is_installed() {
+                            self.status_toast = Some((
+                                "agy installed — press Enter to launch".to_string(),
+                                Instant::now(),
+                            ));
+                        }
+                        return true;
+                    }
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
+                        self.agent_launcher.close();
+                        self.focus = FocusArea::Terminal;
+                        return true;
+                    }
+                    _ => return true,
+                },
+            }
         }
 
         // --- 0b. Centered New Tab modal (matching Herdr) ---
@@ -1286,6 +1462,10 @@ impl TerminalCockpit {
                 }
                 KeyCode::Char('w') | KeyCode::Char('W') => {
                     self.close_active_tab();
+                    return true;
+                }
+                KeyCode::Char('a') | KeyCode::Char('A') => {
+                    self.open_agent_launcher();
                     return true;
                 }
                 KeyCode::Char('b') | KeyCode::Char('B') => {
@@ -1531,6 +1711,7 @@ impl TerminalCockpit {
         let active_selection = self.selection.map(|s| (s.pane_id, (s.start, s.end)));
         if let Some(tab) = self.tabs.get_mut(self.active_tab_index) {
             let is_term_focused = self.focus == FocusArea::Terminal
+                && !self.agent_launcher.active
                 && !self.new_tab_modal.active
                 && !self.tab_menu.active
                 && !self.show_help;
@@ -1542,11 +1723,13 @@ impl TerminalCockpit {
             );
         }
 
-        // 4. Render dropdowns & centered modals on demand
+        // 4. Render on-screen Agent CLI selector (full pane, no popup box) or modals
         if self.tab_menu.active {
             self.render_tab_context_menu(area, buf);
         }
-        if self.new_tab_modal.active {
+        if self.agent_launcher.active {
+            self.render_agent_launcher_screen(layout.terminal_area, buf);
+        } else if self.new_tab_modal.active {
             self.render_new_tab_modal(area, buf);
         } else if self.focus == FocusArea::Input {
             self.render_command_modal(area, buf);
@@ -1555,6 +1738,159 @@ impl TerminalCockpit {
         // 5. Render Shortcuts Help Overlay if toggled
         if self.show_help {
             self.render_help_overlay(area, buf);
+        }
+    }
+
+    fn render_agent_launcher_screen(&self, pane_area: Rect, buf: &mut Buffer) {
+        if pane_area.width < 28 || pane_area.height < 9 {
+            return;
+        }
+
+        // Clear the active terminal pane surface directly (native transparent background,
+        // NOT a floating popup modal with borders or drop shadows).
+        let base_style = Style::default().bg(ratatui::style::Color::Reset).fg(COLOR_TEXT_PRIMARY);
+        for y in pane_area.y..(pane_area.y + pane_area.height) {
+            for x in pane_area.x..(pane_area.x + pane_area.width) {
+                let cell = &mut buf[(x, y)];
+                cell.set_char(' ');
+                cell.set_style(base_style);
+            }
+        }
+
+        let geom = agent_launcher_screen_geometry(pane_area, self.agent_launcher.step);
+        let write_line = |buf: &mut Buffer, x: u16, y: u16, max_w: u16, text: &str, style: Style| {
+            if y >= pane_area.y + pane_area.height {
+                return;
+            }
+            for (i, ch) in text.chars().take(max_w as usize).enumerate() {
+                let cx = x + i as u16;
+                if cx >= pane_area.x + pane_area.width {
+                    break;
+                }
+                let cell = &mut buf[(cx, y)];
+                cell.set_char(ch);
+                cell.set_style(style);
+            }
+        };
+
+        let left_x = geom.content.x;
+        let max_w = geom.content.width;
+        let muted = Style::default().bg(ratatui::style::Color::Reset).fg(COLOR_TEXT_MUTED);
+        let heading = Style::default()
+            .bg(ratatui::style::Color::Reset)
+            .fg(COLOR_ACCENT)
+            .add_modifier(Modifier::BOLD);
+
+        match self.agent_launcher.step {
+            AgentLauncherStep::SelectCli => {
+                write_line(buf, left_x, geom.content.y, max_w, "choose agent CLI", heading);
+                write_line(
+                    buf,
+                    left_x,
+                    geom.content.y + 1,
+                    max_w,
+                    "currently supported inside Turf — more CLIs coming later",
+                    muted,
+                );
+
+                // Selectable row: Antigravity (agy) only — clear [installed] / [install] status
+                let cli = AgentCli::ALL[0];
+                let row_style = Style::default()
+                    .bg(COLOR_ACTIVE_PILL)
+                    .fg(COLOR_TEXT_PRIMARY)
+                    .add_modifier(Modifier::BOLD);
+                for x in geom.option_row.x..(geom.option_row.x + geom.option_row.width) {
+                    let cell = &mut buf[(x, geom.option_row.y)];
+                    cell.set_char(' ');
+                    cell.set_style(row_style);
+                }
+
+                let status_label = match &self.agent_launcher.last_lookup {
+                    Some(AgyLookup::OnPath { version: Some(v), .. })
+                    | Some(AgyLookup::OffPath { version: Some(v), .. }) => {
+                        format!("[installed v{v}]")
+                    }
+                    Some(AgyLookup::OnPath { version: None, .. })
+                    | Some(AgyLookup::OffPath { version: None, .. }) => "[installed]".to_string(),
+                    Some(AgyLookup::Broken { .. }) => "[install — broken shim detected]".to_string(),
+                    Some(AgyLookup::NotFound) | None => "[install]".to_string(),
+                };
+                let label = format!(" › 1. {}   {}", cli.display_name(), status_label);
+                write_line(
+                    buf,
+                    geom.option_row.x,
+                    geom.option_row.y,
+                    geom.option_row.width,
+                    &label,
+                    row_style,
+                );
+
+                let hint = match &self.agent_launcher.last_lookup {
+                    Some(AgyLookup::OnPath { path, .. })
+                    | Some(AgyLookup::OffPath { path, .. }) => {
+                        format!("verified: {}", path.display())
+                    }
+                    Some(AgyLookup::Broken { path, .. }) => {
+                        format!("detected shim failed to run: {}", path.display())
+                    }
+                    Some(AgyLookup::NotFound) | None => {
+                        "agy not found yet — press Enter to install it inside Turf".to_string()
+                    }
+                };
+                write_line(buf, left_x, geom.content.y + 5, max_w, &hint, muted);
+
+                let primary_label = match &self.agent_launcher.last_lookup {
+                    Some(l) if l.is_installed() => " ↵ launch ",
+                    _ => " ↵ install ",
+                };
+                draw_pill_button(geom.primary_btn, primary_label, true, buf);
+                draw_pill_button(geom.cancel_btn, " esc shell ", false, buf);
+            }
+            AgentLauncherStep::AgyNotFound => {
+                let is_broken = matches!(self.agent_launcher.last_lookup, Some(AgyLookup::Broken { .. }));
+                let title = if is_broken {
+                    "detected agy failed to run — install official CLI"
+                } else {
+                    "Antigravity CLI (agy) is not installed"
+                };
+                write_line(buf, left_x, geom.content.y, max_w, title, heading);
+                write_line(
+                    buf,
+                    left_x,
+                    geom.content.y + 2,
+                    max_w,
+                    "Turf will run the official installer directly in this pane:",
+                    base_style,
+                );
+
+                let cmd_y = geom.content.y + 3;
+                for x in left_x..(left_x + max_w) {
+                    let cell = &mut buf[(x, cmd_y)];
+                    cell.set_char(' ');
+                    cell.set_style(Style::default().bg(COLOR_MUTED_BORDER).fg(COLOR_TEXT_PRIMARY));
+                }
+                write_line(
+                    buf,
+                    left_x + 1,
+                    cmd_y,
+                    max_w.saturating_sub(2),
+                    agy_install_command_display(),
+                    Style::default().bg(COLOR_MUTED_BORDER).fg(COLOR_TEXT_PRIMARY),
+                );
+
+                let note = self
+                    .agent_launcher
+                    .status_message
+                    .as_deref()
+                    .unwrap_or("Requires internet • output & errors show live in this pane.");
+                write_line(buf, left_x, geom.content.y + 5, max_w, note, muted);
+
+                draw_pill_button(geom.primary_btn, " ↵ install & launch ", true, buf);
+                if let Some(recheck_btn) = geom.recheck_btn {
+                    draw_pill_button(recheck_btn, " r re-check ", false, buf);
+                }
+                draw_pill_button(geom.cancel_btn, " esc shell ", false, buf);
+            }
         }
     }
 
@@ -1654,7 +1990,7 @@ impl TerminalCockpit {
         };
         draw_modal_box(modal, buf, COLOR_ACCENT);
 
-        let header = "Command Palette  (/task, /lock, /split-h, /tab, /quit)";
+        let header = "Command Palette  (/agent, /task, /lock, /split-h, /quit)";
         for (i, ch) in header.chars().take((box_w - 4) as usize).enumerate() {
             let cell = &mut buf[(modal.x + 2 + i as u16, modal.y + 1)];
             cell.set_char(ch);
@@ -1684,6 +2020,7 @@ impl TerminalCockpit {
         let lines = [
             " Turf Cockpit — Shortcuts & Commands ",
             "",
+            " Alt+A              Choose Agent CLI (Antigravity agy)",
             " Alt+T / Alt+W      New tab / Close tab",
             " Alt+1..9           Switch active tab",
             " Alt+V / Alt+H      Vertical / Horizontal split",
@@ -1693,7 +2030,7 @@ impl TerminalCockpit {
             " Alt+Up / Alt+Down  Scroll history (Esc snaps back)",
             " F4 / Alt+D         Detach daemon (Ctrl+Q quits)",
             "",
-            " Prompt: /task <title>  /lock <file>  /unlock <file>",
+            " Prompt: /agent  /task <title>  /lock <file>  /unlock",
             "         /split  /split-h  /next  /close  /tab  /quit",
             "",
             " Press Esc, F1, or ? to close ",
@@ -1831,6 +2168,51 @@ impl TerminalCockpit {
     /// Main 60fps frame blitting and event loop.
     pub fn run_event_loop<B: Backend>(&mut self, terminal: &mut RatTerminal<B>) -> Result<(), io::Error> {
         self.run_event_loop_with(terminal, |_| {})
+    }
+}
+
+struct AgentLauncherScreenGeometry {
+    content: Rect,
+    option_row: Rect,
+    primary_btn: Rect,
+    recheck_btn: Option<Rect>,
+    cancel_btn: Rect,
+}
+
+fn agent_launcher_screen_geometry(
+    pane_area: Rect,
+    step: AgentLauncherStep,
+) -> AgentLauncherScreenGeometry {
+    let content_w = 64u16.min(pane_area.width.saturating_sub(4));
+    let content_h = 8u16.min(pane_area.height.saturating_sub(2));
+    let content = Rect {
+        x: pane_area.x + pane_area.width.saturating_sub(content_w) / 2,
+        y: pane_area.y + pane_area.height.saturating_sub(content_h) / 2,
+        width: content_w,
+        height: content_h,
+    };
+    let option_row = Rect {
+        x: content.x,
+        y: content.y + 3,
+        width: content_w,
+        height: 1,
+    };
+    let btn_y = content.y + 7.min(content_h.saturating_sub(1));
+    match step {
+        AgentLauncherStep::SelectCli => AgentLauncherScreenGeometry {
+            content,
+            option_row,
+            primary_btn: Rect { x: content.x, y: btn_y, width: 12, height: 1 },
+            recheck_btn: None,
+            cancel_btn: Rect { x: content.x + 14, y: btn_y, width: 11, height: 1 },
+        },
+        AgentLauncherStep::AgyNotFound => AgentLauncherScreenGeometry {
+            content,
+            option_row,
+            primary_btn: Rect { x: content.x, y: btn_y, width: 20, height: 1 },
+            recheck_btn: Some(Rect { x: content.x + 22, y: btn_y, width: 12, height: 1 }),
+            cancel_btn: Rect { x: content.x + 36, y: btn_y, width: 11, height: 1 },
+        },
     }
 }
 

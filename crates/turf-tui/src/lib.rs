@@ -7,6 +7,7 @@
 //! - Minimal bottom prompt line with subtle `─` divider and right-aligned shortcuts
 //! - 60fps flicker-free frame blitting event loop
 
+pub mod agent;
 pub mod cockpit;
 pub mod input;
 pub mod keys;
@@ -17,6 +18,9 @@ pub mod tabs;
 pub mod theme;
 pub mod vte_blit;
 
+pub use agent::{
+    AgentCli, AgentLauncherState, AgentLauncherStep, AgyLookup,
+};
 pub use cockpit::{FocusArea, TerminalCockpit};
 pub use input::InputState;
 pub use layout::CockpitLayout;

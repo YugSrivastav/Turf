@@ -744,6 +744,29 @@ All maintainers, contributors, and automated agents MUST adhere to these invaria
      - Added `#[cfg(windows)]` PowerShell/cmd equivalents for `sleep` / `echo` subprocess tests.
 - **Worker Invariant:** `SocketListener::accept(&self)` must remain `&self` across Unix and Windows. Windows named-pipe paths must never be passed to `std::fs::OpenOptions` for log file resolution.
 
+---
+## [MD-058] 2026-12-28: Windows Key Release Filtering & Guided Antigravity (`agy`) CLI Launcher
+- **Context:** Native Windows PowerShell testing inside Turf surfaced two issues:
+  1. Every keypress emitted doubled characters (`a` -> `aa`) because Crossterm on Windows emits both `KeyEventKind::Press` and `KeyEventKind::Release`, and `TerminalCockpit::handle_key` did not filter `Release` events.
+  2. Launching into a bare shell required users to already know which AI CLI to run and how to install it. As a developer decision, Turf currently supports only **Antigravity (`agy`)** as its integrated agent CLI (more will be added later).
+- **The Fork:** Leave users in an unguided raw shell vs. Provide a centered Agent CLI launcher modal (`agy` only) with binary detection (`PATH` + off-`PATH` default install locations) and an in-pane guided installer when `agy` is missing.
+- **Resolution:**
+  1. **Key Release Guard (`crates/turf-tui/src/cockpit.rs`):** Filtered `KeyEventKind::Release` at the top of `TerminalCockpit::handle_key` while keeping `Press` and `Repeat`.
+  2. **Agent CLI Module (`crates/turf-tui/src/agent.rs`):** Registered `AgentCli::Antigravity` (`agy`) as the sole CLI option, implemented `detect_agy()` (`TURF_AGY_BIN` override, `PATH` with `PATHEXT` on Windows, plus common off-`PATH` install locations), and built platform-specific official install-and-launch commands (`install.ps1` with `PATH` refresh on Windows, `install.sh` on Unix/macOS/WSL).
+  3. **Launcher Modal (`crates/turf-tui/src/cockpit.rs`):** Opens automatically on new interactive sessions (unless `TURF_SKIP_AGENT_PICKER=1`, skipped on re-attach and headless tests) and anytime via `Alt+A` or `/agent` / `/agy`. If `agy` is missing, switches to the guided `AgyNotFound` step to install visibly inside the active PTY pane, re-check (`r`), or dismiss to the plain shell (`Esc`).
+- **Worker Invariant:** `TerminalCockpit::handle_key` must always drop `KeyEventKind::Release`. `AgentCli::ALL` stays scoped to `Antigravity` (`agy`) until additional CLIs are explicitly approved. Install commands run visibly in the active pane so network, proxy, or permission errors are never hidden.
+
+---
+## [MD-059] 2026-12-28: Launcher Network Clarity, Auto-Open Native Folder Picker & Hardened Host Directory Validation
+- **Context:** Screen 1 (`turf` launcher) previously did not state the actual transport requirement (same Wi-Fi/LAN/hotspot TCP WebSocket tunnel — no direct Bluetooth or cloud relay yet) and exited silently on invalid choices. Screen 2 (`Host a Repository`) forced users to manually copy/paste paths and accepted risky targets such as drive roots (`C:\`), OS system directories (`C:\Windows\System32`, `/etc`), or Windows reserved device names (`CON`, `NUL`). The host sidebar also omitted the host's LAN IP needed for peers to join.
+- **The Fork:** Require manual path pasting without transport guidance vs. Explicitly display the LAN/hotspot requirement on Screen 1, surface the host's LAN IP in the sidebar, auto-open the native OS folder picker on Screen 2 (with graceful fallback), and harden `validate_host_directory`.
+- **Resolution:**
+  1. **Screen 1 Transport Notice & Resilient Menu (`crates/turf-net/src/cli.rs`):** Explicitly states that both laptops must be on the same Wi-Fi, LAN, or hotspot (direct encrypted WebSocket; Bluetooth & cloud relay not supported yet) and re-prompts cleanly on invalid input.
+  2. **Host LAN IP Discovery (`detect_local_lan_ip`):** Shows `host · <lan_ip>:<port>` in the sidebar and full `turf join <TURF-XXXX> <lan_ip>:<port>` hint in headless mode.
+  3. **Auto-Open Native Folder Picker (`pick_folder_native`):** Uses built-in `System.Windows.Forms.FolderBrowserDialog` (topmost, pre-seeded to cwd) on Windows, `osascript` on macOS, and `zenity` on Linux. Gracefully falls back on cancel/headless/`TURF_NO_DIALOG=1` with `Enter` to reopen, manual paste, or `back` to return to Screen 1.
+  4. **Hardened `validate_host_directory`:** Rejects control/null chars, URLs (`http/https/ftp/file/ws/wss/ssh/git@`), device/pipe paths (`\\.\`, `\\?\pipe\`), wildcard chars (`* ? < > |`), Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`), broken symlinks, files, drive roots, system directories (`C:\Windows`, `Program Files`, `/etc`, `/proc`, `/sys`, `/dev`), and unreadable directories.
+- **Worker Invariant:** Never claim unsupported transports (Bluetooth/relay) in UI text. Always keep the native folder picker optional/recoverable via cancel and `TURF_NO_DIALOG=1`. Never allow hosting drive roots or OS system directories.
+
 
 
 

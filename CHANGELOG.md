@@ -9,7 +9,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native OS folder picker (`pick_folder_native`) that opens automatically on Screen 2 (`[1] Create a Turf`) so users select a folder and click OK without copy-pasting paths, with fallback to reopen (`Enter`), manual paste, or `back` `[MD-059]`.
+- Explicit same Wi-Fi / LAN / hotspot notice on Screen 1, host LAN IP display in the sidebar (`host · <lan_ip>:<port>`), and resilient menu validation (`1-4` + `back` support) `[MD-059]`.
+- Centered Agent CLI launcher modal (`Alt+A` / `/agent` / `/agy`, auto-opened on fresh interactive sessions unless `TURF_SKIP_AGENT_PICKER=1`) currently supporting **Antigravity (`agy`)** only, with `PATH` + off-`PATH` detection and a guided in-pane install flow when `agy` is not installed `[MD-058]`.
 - Native Windows named-pipe IPC (`\\.\pipe\turf`), detached background daemon spawning (`autodetect.rs`), Win32 PID liveness checks (`turf-core`), and cross-platform PTY/daemon test compatibility so `turf` and `turf-daemon` compile and run natively on Windows without WSL `[MD-057]`.
+
+### Fixed
+- Bare `turf` silently auto-attaching to a stale background `default` session (skipping the launcher menu, folder prompt, and `agy` selector screen); `turf` now always opens the interactive launcher menu consistently, while re-attaching remains explicit via `[3] Attach Session` or `turf attach`.
+- Double-typed characters on Windows (e.g. pressing `a` producing `aa`) caused by handling Crossterm `KeyEventKind::Release` events alongside `Press` in `TerminalCockpit::handle_key` `[MD-058]`.
 - Full-height Herdr-style cockpit UI: removed permanent bottom input bar (replaced with on-demand `F2`/`Alt+P` centered command modal and sidebar `? help «` footer).
 - Unlimited horizontally scrollable top tab bar (`<`, `>`, pinned `+` `new tab` modal) and interactive tab context menu (`New tab`, `Rename`, `Close`) on active-tab left-click or tab right-click `[MD-056]`.
 - Crossterm mouse capture with pane-bounded drag selection + OSC 52 / `clip.exe` clipboard copy (no sidebar selection leak) and clickable OSC 8 + wrapped URL hyperlinks (`turf-vte`, `turf-tui`).
