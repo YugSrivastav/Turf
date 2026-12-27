@@ -1,73 +1,66 @@
 # Turf
 
-Turf turns your terminal into a shared workspace where developers and AI coding CLIs (`codex`, `claude`, `agy`) work inside the same repository without stepping on each other's changes. The active binary (`turf`) is written in Rust, alongside an earlier Node.js ESM prototype ([bin/](./bin), [src/](./src)).
+![Turf Launcher](./docs/assets/turf-launcher.jpg)
 
-Further reading: [AGENTS.md](./AGENTS.md) for AI coding contributors, [ROADMAP.md](./ROADMAP.md) for current scope and open work, and [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for full system design.
+Turf turns your terminal into a shared workspace where developers and AI coding agents work on the same project together. Right now, Turf supports **Antigravity (`agy`)** as its integrated AI CLI (with more CLIs coming later).
+
+Looking for technical internals? Check [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), [docs/ADR.md](./docs/ADR.md), [ROADMAP.md](./ROADMAP.md), and [AGENTS.md](./AGENTS.md).
 
 ## How It Works
 
 ![Turf Multiplayer Workflow](./docs/assets/workflow.svg)
 
-A host shares any local directory with `turf host`, generating a `TURF-XXXX` pairing code over an AES-256-GCM WebSocket tunnel. Tasks declare target files on a shared Intent Board, take all-or-nothing file locks, run inside isolated git worktrees under `.turf/worktrees/`, and squash-merge cleanly back with `Co-authored-by` trailers.
+Both people need to be on the **same Wi-Fi, LAN, or hotspot** (direct local connection—Bluetooth and cloud relay are not supported yet).
 
-## Architecture
-
-![Turf Crate Architecture](./docs/assets/architecture.svg)
-
-### Crates
-
-- [turf-net](./crates/turf-net) : Interactive launcher (`turf`), repository folder validation (including Windows-to-WSL path translation), room-code pairing, and encrypted P2P WebSocket sync.
-- [turf-tui](./crates/turf-tui) : 60fps Ratatui spatial cockpit with full-height split panes, horizontally scrollable tabs, tab context menu (`New tab`, `Rename`, `Close`), pane-bounded clipboard copy, and clickable hyperlinks.
-- [turf-daemon](./crates/turf-daemon) : Background session server keeping shells and child processes alive across `F4` / `Alt+D` detaches, re-attaches, and splits.
-- [turf-pty](./crates/turf-pty) : Cross-platform PTY allocation (POSIX PTY / Windows ConPTY) and foreground process inspection.
-- [turf-vte](./crates/turf-vte) : 2D screen grid and ANSI/TrueColor state machine with alternate-screen isolation, wide-glyph handling, OSC 8 hyperlinks, and a 10,000-line scrollback buffer.
-- [turf-core](./crates/turf-core) : Shared Intent Board persistence, atomic multi-file sequence locking, and isolated git worktree management.
-- [turf-protocol](./crates/turf-protocol) : Data types and length-prefixed JSON-RPC wire contracts shared across the daemon, tunnel, and cockpit.
-
-More details live in [docs/ADR.md](./docs/ADR.md) (`MD-001` through `MD-056`) and [CHANGELOG.md](./CHANGELOG.md).
+1. Run `turf` in your terminal to open the launcher menu.
+2. Choose **Create a Turf (`1`)** to host a project. Your system file explorer opens automatically—select the folder and click OK.
+3. Share the **room code** (shown in the top-right corner, e.g. `TURF-XXXX`) and your **LAN IP** (shown in the sidebar) with your collaborator.
+4. Your collaborator runs `turf`, chooses **Join a Turf (`2`)**, and enters the room code and host IP to connect to your session.
+5. On entering Turf, pick **Antigravity (`agy`)** to start working. If `agy` is not installed yet, Turf offers to install it right inside the pane so you do not have to leave.
+6. Use the sidebar and commands (`/task`, `/lock`) to coordinate what each person is editing without overwriting each other.
 
 ## Getting Started
+
+Install both binaries once with Cargo:
 
 ```bash
 cargo install --path crates/turf-net
 cargo install --path crates/turf-daemon
+```
 
+Then start Turf from any terminal:
+
+```bash
 turf
 ```
 
-From Windows PowerShell into WSL:
+Useful direct commands:
 
-```powershell
-wsl turf
+```bash
+turf host .                     # Host the current folder directly
+turf join TURF-XXXX 192.168.1.5 # Join a host on your local network
+turf attach                     # Re-attach to a detached background session
+turf list                       # List active background sessions
 ```
 
 ### Controls
 
 | Input | Action |
 | :--- | :--- |
-| `Alt+T` / Click `+` | Open a new tab (`+` opens the `new tab` modal) |
+| `Alt+A` | Open Agent CLI picker (`Antigravity agy`) |
+| `Alt+T` / Click `+` | Open a new tab |
 | Click active tab / Right-click tab | Open tab menu (`New tab`, `Rename`, `Close`) |
 | `Alt+1`..`9` / `Alt+W` | Switch tabs / Close active tab |
 | `Alt+V` / `Alt+H` *(or `Alt+S`)* | Split vertically / horizontally |
 | `F3` / `Alt+O` / `Alt+X` | Cycle panes / Close active pane |
 | `Alt+B` | Toggle sidebar |
-| `F2` / `Alt+P` *(or `Alt+Enter`)* | Open centered command modal (`/task`, `/lock`, `/split-h`, `/tab`) |
+| `F2` / `Alt+P` *(or `Alt+Enter`)* | Open command modal (`/agent`, `/task`, `/lock`, `/split-h`, `/tab`) |
 | `Alt+Up` / `Alt+Down` / Wheel | Scroll history (`Esc` snaps back) |
-| Drag / `Ctrl+Shift+C` | Copy text inside active pane (OSC 52 / `clip.exe`) |
-| Click URL | Open OSC 8 link or wrapped `https://` URL in browser |
+| Drag / `Ctrl+Shift+C` | Copy text inside active pane |
+| Click URL | Open link in browser |
 | `F1` / `Alt+?` | Show shortcuts overlay |
-| `F4` / `Alt+D` / `Ctrl+Q` | Detach daemon / Quit cockpit |
-
-## Running Tests
-
-```bash
-turf daemon stop || true
-cargo test --workspace -- --test-threads=1
-bash test/e2e-pty.sh
-```
-
-For the legacy Node.js suite: `npm ci && npm test`.
+| `F4` / `Alt+D` / `Ctrl+Q` | Detach session / Quit Turf |
 
 ## Contributing & License
 
-`main` is protected—open a Pull Request for changes. Read [AGENTS.md](./AGENTS.md), [CONTRIBUTING.md](./CONTRIBUTING.md), [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md), and [SECURITY.md](./SECURITY.md). Licensed under [MIT](./LICENSE).
+`main` is protected—open a Pull Request for changes. Read [CONTRIBUTING.md](./CONTRIBUTING.md), [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md), and [SECURITY.md](./SECURITY.md). Licensed under [MIT](./LICENSE).
