@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Full-screen TrueColor Unicode Braille hero artwork for Screen 1 (`launcher_hero.rgb`) and Screen 2 (`screen2_hero.rgb`) with seamless image-blended purple launcher text, live `Event::Resize` alternate-screen loop, and opt-in Sixel (`TURF_SIXEL=1`) `[MD-060]`.
+- Unified Matrix Green (`#4ade80`) cockpit theme across tabs, peer pill, dividers, and branch indicators with `Color::Reset` transparency preserved `[MD-060]`.
 - Native OS folder picker (`pick_folder_native`) that opens automatically on Screen 2 (`[1] Create a Turf`) so users select a folder and click OK without copy-pasting paths, with fallback to reopen (`Enter`), manual paste, or `back` `[MD-059]`.
 - Explicit same Wi-Fi / LAN / hotspot notice on Screen 1, host LAN IP display in the sidebar (`host · <lan_ip>:<port>`), and resilient menu validation (`1-4` + `back` support) `[MD-059]`.
 - Centered Agent CLI launcher modal (`Alt+A` / `/agent` / `/agy`, auto-opened on fresh interactive sessions unless `TURF_SKIP_AGENT_PICKER=1`) currently supporting **Antigravity (`agy`)** only, with `PATH` + off-`PATH` detection and a guided in-pane install flow when `agy` is not installed `[MD-058]`.

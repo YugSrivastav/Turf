@@ -767,6 +767,15 @@ All maintainers, contributors, and automated agents MUST adhere to these invaria
   4. **Hardened `validate_host_directory`:** Rejects control/null chars, URLs (`http/https/ftp/file/ws/wss/ssh/git@`), device/pipe paths (`\\.\`, `\\?\pipe\`), wildcard chars (`* ? < > |`), Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`), broken symlinks, files, drive roots, system directories (`C:\Windows`, `Program Files`, `/etc`, `/proc`, `/sys`, `/dev`), and unreadable directories.
 - **Worker Invariant:** Never claim unsupported transports (Bluetooth/relay) in UI text. Always keep the native folder picker optional/recoverable via cancel and `TURF_NO_DIALOG=1`. Never allow hosting drive roots or OS system directories.
 
+---
+## [MD-060] 2026-12-28: TrueColor Braille Hero Screens & Unified Matrix Green Cockpit Theme
+- **Context:** Screen 1 (`TURF` launcher) and Screen 2 (`Host a Project Folder`) had plain dark backgrounds, and Screen 3 (the live cockpit) used Catppuccin Blue accents instead of matching the emerald/Matrix Green palette of the launcher artwork. Blocking `read_line()` input on Screen 1 also broke on window resize.
+- **The Fork:** Leave plain ASCII / blue accents vs. Embed TrueColor Braille artwork for Screens 1 & 2 with a resize-safe Crossterm alternate-screen loop, blended purple launcher typography, and a unified Matrix Green cockpit theme.
+- **Resolution:**
+  1. **Hero Renderer (`crates/turf-net/src/hero.rs`):** Added high-res `384×216` TrueColor Unicode Braille rendering (`launcher_hero.rgb` for Screen 1, `screen2_hero.rgb` for Screen 2), opt-in Sixel (`TURF_SIXEL=1`), seamless image-dimmed text backgrounds (no flat black rectangle), and a live `Event::Resize` alternate-screen loop for Screen 1.
+  2. **Unified Cockpit Theme (`crates/turf-tui/src/theme.rs`):** Switched primary cockpit accent tokens to Matrix Green (`#4ade80`) on deep emerald-obsidian surfaces (`#0e1711` / `#14291b` / `#1f3626`) while keeping `COLOR_BG = Color::Reset` native transparency.
+- **Worker Invariant:** Screen 1 must always re-render cleanly on `Event::Resize` and fall back to compact text on windows smaller than `72×22`. All backend crates remain untouched.
+
 
 
 

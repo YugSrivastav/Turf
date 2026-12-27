@@ -1266,53 +1266,43 @@ pub async fn run_interactive_prompt() -> Result<(), NetError> {
     let stdin = io::stdin();
 
     loop {
-        print!("\x1b[2J\x1b[1;1H");
-        print_splash();
+        let use_hero = io::stdout().is_terminal()
+            && !env::args().any(|a| a == "--no-cockpit")
+            && crossterm::terminal::size()
+                .map(|(c, r)| c >= 72 && r >= 22)
+                .unwrap_or(false);
 
-        println!(
-            "  \x1b[38;2;249;226;175m● Local network:\x1b[0m \x1b[38;2;205;214;244mboth laptops must be on the same Wi-Fi, LAN, or hotspot\x1b[0m"
-        );
-        println!(
-            "  \x1b[38;2;108;112;134m  (direct encrypted connection · Bluetooth & cloud relay not supported yet)\x1b[0m\n"
-        );
-
-        println!(
-            "  \x1b[38;2;137;180;250m[1]\x1b[0m \x1b[1mCreate a Turf\x1b[0m   \x1b[38;2;108;112;134m(Pick a folder to host for your collaborator)\x1b[0m"
-        );
-        println!(
-            "  \x1b[38;2;166;227;161m[2]\x1b[0m \x1b[1mJoin a Turf\x1b[0m     \x1b[38;2;108;112;134m(Enter host's room code & LAN IP)\x1b[0m"
-        );
-        println!(
-            "  \x1b[38;2;137;220;235m[3]\x1b[0m \x1b[1mAttach Session\x1b[0m  \x1b[38;2;108;112;134m(Re-attach to background daemon session)\x1b[0m"
-        );
-        println!("  \x1b[38;2;108;112;134m[4] Exit\x1b[0m\n");
-
-        let choice = loop {
-            print!("  \x1b[38;2;137;180;250mSelect option [1-4]: \x1b[0m");
-            io::stdout().flush().ok();
-
-            let mut line = String::new();
-            let read = stdin.lock().read_line(&mut line).unwrap_or(0);
-            if read == 0 {
-                println!("\n  Exiting.");
-                return Ok(());
+        let choice = if use_hero {
+            match crate::hero::run_screen1_hero_interactive() {
+                Ok(c) => c,
+                Err(_) => "4".to_string(),
             }
-            let c = line.trim().to_string();
-            if matches!(c.as_str(), "1" | "2" | "3" | "4") {
-                break c;
+        } else {
+            print!("\x1b[2J\x1b[1;1H");
+            crate::hero::print_purple_menu_fallback();
+            loop {
+                print!("  \x1b[1;38;2;216;180;254mSelect option [1-4]: \x1b[0m");
+                io::stdout().flush().ok();
+
+                let mut line = String::new();
+                let read = stdin.lock().read_line(&mut line).unwrap_or(0);
+                if read == 0 {
+                    println!("\n  Exiting.");
+                    return Ok(());
+                }
+                let c = line.trim().to_string();
+                if matches!(c.as_str(), "1" | "2" | "3" | "4") {
+                    break c;
+                }
+                println!("  \x1b[38;2;192;132;252mPlease enter 1, 2, 3, or 4.\x1b[0m\n");
             }
-            println!("  \x1b[38;2;243;139;168mPlease enter 1, 2, 3, or 4.\x1b[0m\n");
         };
 
         match choice.as_str() {
             "1" => {
-                print!("\x1b[2J\x1b[1;1H");
-                print_splash();
-                println!("  \x1b[1mHost a Project Folder\x1b[0m");
-                println!(
-                    "  \x1b[2mOpening your file explorer — pick the folder to host and click OK.\x1b[0m\n"
+                crate::hero::render_screen2_hero(
+                    "Opening your file explorer — pick the folder to host and click OK.",
                 );
-                io::stdout().flush().ok();
 
                 let start_dir = env::current_dir().ok();
                 let mut open_picker_now = true;
@@ -1344,7 +1334,7 @@ pub async fn run_interactive_prompt() -> Result<(), NetError> {
                     }
 
                     print!(
-                        "  \x1b[32mFolder path [Enter = browse, 'back' = menu]: \x1b[0m"
+                        "  \x1b[1;38;2;228;198;255mFolder path [Enter = browse, 'back' = menu]: \x1b[0m"
                     );
                     io::stdout().flush().ok();
                     let mut dir_line = String::new();

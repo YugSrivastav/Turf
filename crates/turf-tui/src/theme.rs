@@ -8,53 +8,53 @@ use ratatui::style::{Color, Modifier, Style};
 /// Transparent/native terminal background (`Color::Reset`).
 pub const COLOR_BG: Color = Color::Reset;
 
-/// Catppuccin Mantle header background (#181926).
-pub const COLOR_HEADER_BG: Color = Color::Rgb(24, 25, 38);
+/// Deep emerald-obsidian header background (#0e1711) matching Screens 1 & 2.
+pub const COLOR_HEADER_BG: Color = Color::Rgb(14, 23, 17);
 
-/// Catppuccin Blue accent (#89b4fa).
-pub const COLOR_ACCENT: Color = Color::Rgb(137, 180, 250);
+/// Matrix Green primary accent (#4ade80) matching Screens 1 & 2.
+pub const COLOR_ACCENT: Color = Color::Rgb(74, 222, 128);
 
-/// Catppuccin Surface0 muted border (#313244).
-pub const COLOR_MUTED_BORDER: Color = Color::Rgb(49, 50, 68);
+/// Subtle dark emerald border (#1f3626).
+pub const COLOR_MUTED_BORDER: Color = Color::Rgb(31, 54, 38);
 
-/// Catppuccin Text primary (#cdd6f4).
-pub const COLOR_TEXT_PRIMARY: Color = Color::Rgb(205, 214, 244);
+/// Crisp mint-tinted white primary text (#e6f4ea).
+pub const COLOR_TEXT_PRIMARY: Color = Color::Rgb(230, 244, 234);
 
 /// Alias for bright / primary text.
 pub const COLOR_TEXT_BRIGHT: Color = COLOR_TEXT_PRIMARY;
 
-/// Catppuccin Overlay0 muted text (#6c7086).
-pub const COLOR_TEXT_MUTED: Color = Color::Rgb(108, 112, 134);
+/// Muted sage secondary text (#6f947a).
+pub const COLOR_TEXT_MUTED: Color = Color::Rgb(111, 148, 122);
 
-/// Catppuccin Surface2 dim text (#585b70).
-pub const COLOR_TEXT_DIM: Color = Color::Rgb(88, 91, 112);
+/// Dim forest-gray text (#4a6653).
+pub const COLOR_TEXT_DIM: Color = Color::Rgb(74, 102, 83);
 
-/// Catppuccin Crust dark text for bright accent pills (#11111b).
-pub const COLOR_CRUST: Color = Color::Rgb(17, 17, 27);
+/// Dark crust text for bright green pills (#08120b).
+pub const COLOR_CRUST: Color = Color::Rgb(8, 18, 11);
 
-/// Catppuccin Crust / dark slate active pill highlight (#1e2030 / #232838).
-pub const COLOR_ACTIVE_PILL: Color = Color::Rgb(30, 32, 48);
+/// Dark emerald active pill highlight (#14291b).
+pub const COLOR_ACTIVE_PILL: Color = Color::Rgb(20, 41, 27);
 
-/// Catppuccin Green indicator dot (#a6e3a1).
-pub const COLOR_GREEN_DOT: Color = Color::Rgb(166, 227, 161);
+/// Matrix Green indicator dot (#4ade80) matching Screens 1 & 2 artwork.
+pub const COLOR_GREEN_DOT: Color = Color::Rgb(74, 222, 128);
 
-/// Subtle cyan / sky for git branch (#89dceb).
-pub const COLOR_CYAN: Color = Color::Rgb(137, 220, 235);
+/// Bright emerald accent for git branch label (#4ade80).
+pub const COLOR_CYAN: Color = Color::Rgb(74, 222, 128);
 
-/// Status badge: Queued (#6c7086).
-pub const COLOR_STATUS_QUEUED: Color = Color::Rgb(108, 112, 134);
+/// Status badge: Queued (#6f947a).
+pub const COLOR_STATUS_QUEUED: Color = Color::Rgb(111, 148, 122);
 
-/// Status badge: In Progress amber/yellow (#f9e2af).
-pub const COLOR_STATUS_PROGRESS: Color = Color::Rgb(249, 226, 175);
+/// Status badge: In Progress bright green (#4ade80).
+pub const COLOR_STATUS_PROGRESS: Color = Color::Rgb(74, 222, 128);
 
-/// Status badge: Done green (#a6e3a1).
-pub const COLOR_STATUS_DONE: Color = Color::Rgb(166, 227, 161);
+/// Status badge: Done Matrix green (#4ade80).
+pub const COLOR_STATUS_DONE: Color = Color::Rgb(74, 222, 128);
 
 /// Status badge: Conflict / lock red (#f38ba8).
 pub const COLOR_STATUS_LOCKED: Color = Color::Rgb(243, 139, 168);
 
-/// Status badge: Cyan peer indicator (#89dceb).
-pub const COLOR_STATUS_PEER: Color = Color::Rgb(137, 220, 235);
+/// Status badge: Peer indicator Matrix green (#4ade80).
+pub const COLOR_STATUS_PEER: Color = Color::Rgb(74, 222, 128);
 
 /// Backward compatibility alias for Electric Lime.
 pub const COLOR_ELECTRIC_LIME: Color = Color::Rgb(57, 255, 20);
